@@ -4,7 +4,7 @@
 
 ## Коммит
 
-Все изменения, описанные в этих файлах, относятся к коммиту: [`dffe99f`](https://github.com/PerdangaSoftware/Perdanga11/commit/dffe99f6968cbabf158de1a9c031478e858a7488) (`dffe99f6968cbabf158de1a9c031478e858a7488`).
+Все изменения, описанные в этих файлах, относятся к коммиту: [`6114be7`](https://github.com/PerdangaSoftware/Perdanga11/commit/6114be7910653bfa6c6ed6852d8285593f75796c) (`6114be7910653bfa6c6ed6852d8285593f75796c`).
 
 ## Файлы
 
