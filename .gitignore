@@ -21,3 +21,5 @@ Thumbs.db
 # Keep config template if needed
 !bin/config.ini
 ARCHITECTURE.md
+
+audits/
