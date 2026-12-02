@@ -1,0 +1,68 @@
+{
+  "skills": {
+    "code-review": {
+      "commit": "a582c51ee29d0f35e6ac321340796f77d43da733",
+      "computedHash": "e2be8ab4ce217593fed7953de72064b9f596c3671f7f6458257d4aefb3dc96e0",
+      "skillPath": "skills/code-review/SKILL.md",
+      "source": "getsentry/skills",
+      "sourceType": "github"
+    },
+    "concurrency-debugging": {
+      "commit": "18f29518a47fda070e6ec1268cb577692fae9a10",
+      "computedHash": "e014856b276de47c1d5f616a515b6fb9764977873adb684e1913ad4a4e672f87",
+      "skillPath": "skills/debuggers/concurrency-debugging/SKILL.md",
+      "source": "mohitmishra786/low-level-dev-skills",
+      "sourceType": "github"
+    },
+    "find-bugs": {
+      "commit": "a582c51ee29d0f35e6ac321340796f77d43da733",
+      "computedHash": "bc847a0fed89a1855a12ad20fc5046f455fadd9951d2ac6ec440e053db71ba52",
+      "skillPath": "skills/find-bugs/SKILL.md",
+      "source": "getsentry/skills",
+      "sourceType": "github"
+    },
+    "memory-safe-c-cpp": {
+      "commit": "18f29518a47fda070e6ec1268cb577692fae9a10",
+      "computedHash": "2cd6f52efae079dec983e86b663f7568afa9db8514a1ab7fdddd37fb136da19f",
+      "skillPath": "skills/security/memory-safe-c-cpp/SKILL.md",
+      "source": "mohitmishra786/low-level-dev-skills",
+      "sourceType": "github"
+    },
+    "modern-c-cpp-standards": {
+      "commit": "18f29518a47fda070e6ec1268cb577692fae9a10",
+      "computedHash": "42dbf3a93d9e3ae969895090b505c5015614c94b0b0a5b1833be497dd4635f18",
+      "skillPath": "skills/compilers/modern-c-cpp-standards/SKILL.md",
+      "source": "mohitmishra786/low-level-dev-skills",
+      "sourceType": "github"
+    },
+    "msvc-cl": {
+      "commit": "18f29518a47fda070e6ec1268cb577692fae9a10",
+      "computedHash": "6ab6d59ccf320ace708f15592b5fdfa361dc389900cd11ce0a2efd9d181e6cdc",
+      "skillPath": "skills/compilers/msvc-cl/SKILL.md",
+      "source": "mohitmishra786/low-level-dev-skills",
+      "sourceType": "github"
+    },
+    "static-analysis": {
+      "commit": "18f29518a47fda070e6ec1268cb577692fae9a10",
+      "computedHash": "aef313d76b0c69602d676627f5de5ae5108868b0528a0ba28643a941bf06e989",
+      "skillPath": "skills/build-systems/static-analysis/SKILL.md",
+      "source": "mohitmishra786/low-level-dev-skills",
+      "sourceType": "github"
+    },
+    "systematic-debugging": {
+      "commit": "22f0b463e7a5e579904dd6211a520321035526f7",
+      "computedHash": "79ff0583175346e39431b0dc713b223edd1bd7a7ea2b6c8b78b2fb9a3fed6782",
+      "skillPath": "skills/systematic-debugging/SKILL.md",
+      "source": "obra/superpowers",
+      "sourceType": "github"
+    },
+    "verification-before-completion": {
+      "commit": "22f0b463e7a5e579904dd6211a520321035526f7",
+      "computedHash": "09b0e3a4689c1c38a3b8fc6ef57a1d4165aa33c0013d546dbde9dd348941a319",
+      "skillPath": "skills/verification-before-completion/SKILL.md",
+      "source": "obra/superpowers",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

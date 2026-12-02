@@ -1,0 +1,22 @@
+# Build outputs
+build/
+dist/
+*.obj
+*.res
+*.pdb
+*.ilk
+*.exe
+*.log
+
+# IDE
+.vs/
+.vscode/
+*.user
+*.suo
+
+# OS
+Thumbs.db
+.DS_Store
+
+# Keep config template if needed
+!bin/config.ini

@@ -1,0 +1,17 @@
+Checks: >
+  -*,
+  bugprone-*,
+  performance-*,
+  readability-braces-around-statements,
+  readability-redundant-control-flow,
+  cppcoreguidelines-pro-type-cstyle-cast,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-implicit-widening-of-multiplication-result,
+  -bugprone-narrowing-conversions
+
+WarningsAsErrors: ''
+HeaderFilterRegex: 'src/.*'
+FormatStyle: none
+CheckOptions:
+  - key: modernize-use-nullptr.NullMacros
+    value: 'NULL'

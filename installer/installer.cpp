@@ -71,27 +71,74 @@ static bool CreateShellShortcut(const std::wstring& shortcutPath, const std::wst
     return success;
 }
 
-// Clean native Win32 process termination without cmd.exe or taskkill
-static void TerminateExistingProcess(const wchar_t* processName) {
+static bool PathStartsWithInsensitive(const std::wstring& path, const std::wstring& prefix) {
+    if (prefix.empty() || path.size() < prefix.size()) return false;
+    return _wcsnicmp(path.c_str(), prefix.c_str(), prefix.size()) == 0;
+}
+
+static void RequestGracefulCloseByPid(DWORD pid) {
+    struct EnumCtx { DWORD pid; } ctx{ pid };
+    EnumWindows([](HWND hwnd, LPARAM lParam) -> BOOL {
+        auto* ctx = reinterpret_cast<EnumCtx*>(lParam);
+        DWORD windowPid = 0;
+        GetWindowThreadProcessId(hwnd, &windowPid);
+        if (windowPid == ctx->pid) {
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&ctx));
+}
+
+// Graceful-first process termination, scoped to expected install directory when provided.
+static void TerminateExistingProcess(const wchar_t* processName, const std::wstring& expectedDir = L"") {
     HANDLE hSnapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (hSnapshot == INVALID_HANDLE_VALUE) return;
 
+    std::vector<DWORD> pids;
     PROCESSENTRY32W pe;
     pe.dwSize = sizeof(PROCESSENTRY32W);
 
     if (Process32FirstW(hSnapshot, &pe)) {
         do {
-            if (_wcsicmp(pe.szExeFile, processName) == 0) {
-                HANDLE hProc = OpenProcess(PROCESS_TERMINATE, FALSE, pe.th32ProcessID);
-                if (hProc) {
-                    TerminateProcess(hProc, 0);
-                    CloseHandle(hProc);
-                }
+            if (_wcsicmp(pe.szExeFile, processName) != 0) continue;
+
+            HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pe.th32ProcessID);
+            if (!hProc) continue;
+
+            wchar_t imagePath[MAX_PATH] = { 0 };
+            DWORD size = MAX_PATH;
+            bool pathOk = QueryFullProcessImageNameW(hProc, 0, imagePath, &size) != FALSE;
+            bool allowed = false;
+            if (expectedDir.empty()) {
+                allowed = pathOk; // without scope, require a resolvable image path
+            } else {
+                std::wstring expectedExe = expectedDir;
+                if (!expectedExe.empty() && expectedExe.back() != L'\\') expectedExe += L'\\';
+                expectedExe += L"Perdanga11.exe";
+                allowed = pathOk && (_wcsicmp(imagePath, expectedExe.c_str()) == 0 || PathStartsWithInsensitive(imagePath, expectedDir));
             }
+            if (allowed) {
+                pids.push_back(pe.th32ProcessID);
+                RequestGracefulCloseByPid(pe.th32ProcessID);
+            }
+            CloseHandle(hProc);
         } while (Process32NextW(hSnapshot, &pe));
     }
     CloseHandle(hSnapshot);
-    Sleep(200);
+
+    if (pids.empty()) return;
+    Sleep(800);
+
+    for (DWORD pid : pids) {
+        HANDLE hProc = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (!hProc) continue;
+        DWORD wait = WaitForSingleObject(hProc, 0);
+        if (wait == WAIT_TIMEOUT) {
+            TerminateProcess(hProc, 0);
+            WaitForSingleObject(hProc, 2000);
+        }
+        CloseHandle(hProc);
+    }
 }
 
 static std::wstring GetInstallDirectory() {
@@ -134,7 +181,7 @@ static void UnregisterUninstallEntry() {
 }
 
 static void PerformUninstall() {
-    TerminateExistingProcess(L"Perdanga11.exe");
+    TerminateExistingProcess(L"Perdanga11.exe", GetInstallDirectory());
 
     // 1. Remove startup folder shortcut (official Windows autostart method)
     PWSTR pStartup = nullptr;
@@ -214,14 +261,14 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
         return 0;
     }
 
-    TerminateExistingProcess(L"Perdanga11.exe");
-
     std::wstring installDir = GetInstallDirectory();
     if (installDir.empty()) {
         MessageBoxW(nullptr, L"Failed to determine installation directory.", L"Installation Error", MB_OK | MB_ICONERROR);
         CoUninitialize();
         return 1;
     }
+
+    TerminateExistingProcess(L"Perdanga11.exe", installDir);
 
     SHCreateDirectoryExW(nullptr, installDir.c_str(), nullptr);
 

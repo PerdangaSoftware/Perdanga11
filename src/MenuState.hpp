@@ -15,6 +15,7 @@
 #include <cmath>
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
 #include "Config.hpp"
 #include "AppIndexer.hpp"
 #include "Hooks.hpp"
@@ -149,6 +150,14 @@ public:
     static inline std::vector<AppItem> g_searchApps;
     static inline std::vector<SearchResultEntry> g_searchResults;
     static inline std::atomic<uint64_t> g_searchGeneration{ 0 };
+    static inline std::mutex g_searchWorkerMutex;
+    static inline std::condition_variable g_searchWorkerCv;
+    static inline std::thread g_searchWorkerThread;
+    static inline bool g_searchWorkerStarted = false;
+    static inline bool g_searchWorkerStop = false;
+    static inline std::wstring g_searchWorkerQuery;
+    static inline uint64_t g_searchWorkerGeneration = 0;
+    static inline bool g_searchWorkerHasWork = false;
 
     static bool GetSearchRowTooltipInfo(int rowIndex,
                                         std::wstring& outName,
@@ -278,7 +287,6 @@ public:
         ShowWindow(g_hWnd, SW_HIDE);
         SetLayeredWindowAttributes(g_hWnd, 0, 0, LWA_ALPHA);
         g_isVisible = false;
-        SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
     }
 
     static void EnsureHoverVisible() {
@@ -594,12 +602,9 @@ public:
                         CloseImmediately();
                     }
                 } else {
-                    wchar_t query[256];
-                    GetWindowTextW(hWnd, query, 256);
-                    if (query[0] != L'\0') {
-                        ShellExecuteW(nullptr, L"open", query, nullptr, nullptr, SW_SHOWNORMAL);
-                        CloseImmediately();
-                    }
+                    // Security: do not implicitly execute arbitrary search text.
+                    // Keep the menu open so the user can refine the query.
+                    MessageBeep(MB_OK);
                 }
                 return 0;
             } else if (wParam == VK_ESCAPE) {
@@ -673,10 +678,25 @@ public:
     }
 
     static void ReloadPinnedData() {
+        std::vector<TabDefinition> tabsSnapshot;
         {
             std::lock_guard<std::mutex> lock(Config::g_indexMutex);
-            for (auto& tab : Config::g_tabs) {
-                tab.items = Config::LoadTabItems(tab);
+            tabsSnapshot = Config::g_tabs;
+        }
+
+        std::vector<std::vector<AppItem>> loaded;
+        loaded.reserve(tabsSnapshot.size());
+        for (const auto& tab : tabsSnapshot) {
+            loaded.push_back(Config::LoadTabItems(tab));
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(Config::g_indexMutex);
+            size_t n = (std::min)(Config::g_tabs.size(), loaded.size());
+            for (size_t i = 0; i < n; ++i) {
+                if (Config::g_tabs[i].id == tabsSnapshot[i].id) {
+                    Config::g_tabs[i].items = std::move(loaded[i]);
+                }
             }
         }
         RecalculateTabLayout();
@@ -745,7 +765,162 @@ public:
         }
     }
 
+    static void EnsureSearchWorker() {
+        std::lock_guard<std::mutex> lock(g_searchWorkerMutex);
+        if (g_searchWorkerStarted) return;
+        g_searchWorkerStarted = true;
+        g_searchWorkerStop = false;
+        g_searchWorkerThread = std::thread([]() {
+            for (;;) {
+                std::wstring sQuery;
+                uint64_t currentGen = 0;
+                HWND targetWnd = nullptr;
+                {
+                    std::unique_lock<std::mutex> lock(g_searchWorkerMutex);
+                    g_searchWorkerCv.wait(lock, []() { return g_searchWorkerStop || g_searchWorkerHasWork; });
+                    if (g_searchWorkerStop) return;
+                    sQuery = std::move(g_searchWorkerQuery);
+                    currentGen = g_searchWorkerGeneration;
+                    g_searchWorkerHasWork = false;
+                    targetWnd = g_hWnd;
+                }
+
+                if (g_searchGeneration.load() != currentGen || !targetWnd) continue;
+
+                std::wstring lowerQuery = Config::ToLower(sQuery);
+                std::wstring convertedQuery = AppIndexer::ConvertKeyboardLayout(lowerQuery);
+
+                std::vector<std::wstring> tokens;
+                std::vector<std::wstring> convertedTokens;
+                size_t idx = 0;
+                while (idx < lowerQuery.length()) {
+                    while (idx < lowerQuery.length() && iswspace(lowerQuery[idx])) idx++;
+                    if (idx >= lowerQuery.length()) break;
+                    size_t start = idx;
+                    while (idx < lowerQuery.length() && !iswspace(lowerQuery[idx])) idx++;
+                    std::wstring token = lowerQuery.substr(start, idx - start);
+                    std::wstring convToken = AppIndexer::ConvertKeyboardLayout(token);
+                    tokens.push_back(token);
+                    convertedTokens.push_back(convToken == token ? std::wstring() : convToken);
+                }
+
+                std::shared_ptr<const IndexSnapshot> snap;
+                std::vector<AppItem> pinnedItems;
+                {
+                    std::lock_guard<std::mutex> lock(Config::g_indexMutex);
+                    if (g_searchGeneration.load() != currentGen) continue;
+                    snap = Config::g_indexSnapshot;
+                    for (const auto& tab : Config::g_tabs) {
+                        pinnedItems.insert(pinnedItems.end(), tab.items.begin(), tab.items.end());
+                    }
+                }
+
+                std::vector<AppItem> matchedApps;
+                matchedApps.reserve(64);
+
+                std::vector<SearchResultEntry> results;
+                results.reserve(snap ? (snap->userFiles.size() > 65536 ? 65536 : snap->userFiles.size()) : 1024);
+
+                std::unordered_set<std::wstring> seenTargets;
+                seenTargets.reserve(128);
+
+                auto processItem = [&](const AppItem& item, uint8_t src) {
+                    if (seenTargets.count(item.lowerTarget) > 0) return;
+
+                    int score = AppIndexer::CalculateItemScoreFast(item, lowerQuery, convertedQuery, tokens, convertedTokens);
+                    if (score > 0) {
+                        seenTargets.insert(item.lowerTarget);
+                        AppItem scored = item;
+                        scored.searchScore = score;
+                        PopulateItemDetails(scored);
+                        uint32_t appIdx = (uint32_t)matchedApps.size();
+                        matchedApps.push_back(std::move(scored));
+
+                        SearchResultEntry entry;
+                        entry.source = src;
+                        entry.sourceIndex = appIdx;
+                        entry.score = (int16_t)score;
+                        entry.isDirectory = item.isDirectory;
+                        results.push_back(entry);
+                    }
+                };
+
+                for (const auto& item : pinnedItems) {
+                    processItem(item, 0);
+                }
+                if (g_searchGeneration.load() != currentGen) continue;
+
+                if (snap) {
+                    for (const auto& item : snap->installedApps) {
+                        processItem(item, 1);
+                    }
+                    if (g_searchGeneration.load() != currentGen) continue;
+
+                    for (const auto& item : snap->frequentFolders) {
+                        processItem(item, 1);
+                    }
+                    if (g_searchGeneration.load() != currentGen) continue;
+
+                    const size_t totalUserFiles = snap->userFiles.size();
+                    for (size_t i = 0; i < totalUserFiles; ++i) {
+                        if ((i & 2047) == 0) {
+                            if (g_searchGeneration.load() != currentGen) goto next_work;
+                        }
+                        const auto& cf = snap->userFiles[i];
+                        int score = AppIndexer::CalculateCompactScoreFast(cf, lowerQuery, convertedQuery, tokens, convertedTokens);
+                        if (score > 0) {
+                            SearchResultEntry entry;
+                            entry.source = 2;
+                            entry.sourceIndex = (uint32_t)i;
+                            entry.score = (int16_t)score;
+                            entry.isDirectory = cf.isDirectory;
+                            results.push_back(entry);
+                        }
+                    }
+                }
+
+                if (g_searchGeneration.load() != currentGen) continue;
+
+                std::sort(results.begin(), results.end(), [&](const SearchResultEntry& a, const SearchResultEntry& b) {
+                    if (a.score != b.score) return a.score > b.score;
+                    if (a.isDirectory != b.isDirectory) return a.isDirectory > b.isDirectory;
+                    size_t lenA = (a.source == 2 && snap) ? snap->userFiles[a.sourceIndex].name.length() : (a.sourceIndex < matchedApps.size() ? matchedApps[a.sourceIndex].name.length() : 0);
+                    size_t lenB = (b.source == 2 && snap) ? snap->userFiles[b.sourceIndex].name.length() : (b.sourceIndex < matchedApps.size() ? matchedApps[b.sourceIndex].name.length() : 0);
+                    return lenA < lenB;
+                });
+
+                if (g_searchGeneration.load() == currentGen) {
+                    auto* pPayload = new SearchPayload();
+                    pPayload->searchApps = std::move(matchedApps);
+                    pPayload->results = std::move(results);
+                    if (!PostMessageW(targetWnd, WM_APP_SEARCH_COMPLETE, (WPARAM)currentGen, (LPARAM)pPayload)) {
+                        delete pPayload;
+                    }
+                }
+            next_work:
+                continue;
+            }
+        });
+    }
+
+    static void StopSearchWorker() {
+        {
+            std::lock_guard<std::mutex> lock(g_searchWorkerMutex);
+            if (!g_searchWorkerStarted) return;
+            g_searchWorkerStop = true;
+            g_searchWorkerHasWork = false;
+        }
+        g_searchWorkerCv.notify_all();
+        if (g_searchWorkerThread.joinable()) {
+            g_searchWorkerThread.join();
+        }
+        std::lock_guard<std::mutex> lock(g_searchWorkerMutex);
+        g_searchWorkerStarted = false;
+        g_searchWorkerStop = false;
+    }
+
     static void ExecuteAsyncSearch() {
+        if (!g_hSearchEdit) return;
         wchar_t query[128] = { 0 };
         GetWindowTextW(g_hSearchEdit, query, 128);
         std::wstring sQuery = query;
@@ -780,127 +955,20 @@ public:
             g_scrollY = (std::max)(0, (std::min)(g_maxScrollY, g_scrollY));
             g_hoveredIndex = -1;
             InvalidateGridArea();
-            SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
             return;
         }
 
         g_isSearchMode = true;
 
         uint64_t currentGen = g_searchGeneration.fetch_add(1) + 1;
-        HWND targetWnd = g_hWnd;
-
-        std::thread([currentGen, sQuery, targetWnd]() {
-            std::wstring lowerQuery = Config::ToLower(sQuery);
-            std::wstring convertedQuery = AppIndexer::ConvertKeyboardLayout(lowerQuery);
-
-            std::vector<std::wstring> tokens;
-            std::vector<std::wstring> convertedTokens;
-            size_t idx = 0;
-            while (idx < lowerQuery.length()) {
-                while (idx < lowerQuery.length() && iswspace(lowerQuery[idx])) idx++;
-                if (idx >= lowerQuery.length()) break;
-                size_t start = idx;
-                while (idx < lowerQuery.length() && !iswspace(lowerQuery[idx])) idx++;
-                std::wstring token = lowerQuery.substr(start, idx - start);
-                std::wstring convToken = AppIndexer::ConvertKeyboardLayout(token);
-                tokens.push_back(token);
-                convertedTokens.push_back(convToken == token ? std::wstring() : convToken);
-            }
-
-            std::shared_ptr<const IndexSnapshot> snap;
-            std::vector<AppItem> pinnedItems;
-            {
-                std::lock_guard<std::mutex> lock(Config::g_indexMutex);
-                if (g_searchGeneration.load() != currentGen) return;
-                snap = Config::g_indexSnapshot;
-                for (const auto& tab : Config::g_tabs) {
-                    pinnedItems.insert(pinnedItems.end(), tab.items.begin(), tab.items.end());
-                }
-            }
-
-            std::vector<AppItem> matchedApps;
-            matchedApps.reserve(64);
-
-            std::vector<SearchResultEntry> results;
-            results.reserve(snap ? (snap->userFiles.size() > 65536 ? 65536 : snap->userFiles.size()) : 1024);
-
-            std::unordered_set<std::wstring> seenTargets;
-            seenTargets.reserve(128);
-
-            auto processItem = [&](const AppItem& item, uint8_t src) {
-                if (seenTargets.count(item.lowerTarget) > 0) return;
-
-                int score = AppIndexer::CalculateItemScoreFast(item, lowerQuery, convertedQuery, tokens, convertedTokens);
-                if (score > 0) {
-                    seenTargets.insert(item.lowerTarget);
-                    AppItem scored = item;
-                    scored.searchScore = score;
-                    PopulateItemDetails(scored);
-                    uint32_t appIdx = (uint32_t)matchedApps.size();
-                    matchedApps.push_back(std::move(scored));
-
-                    SearchResultEntry entry;
-                    entry.source = src;
-                    entry.sourceIndex = appIdx;
-                    entry.score = (int16_t)score;
-                    entry.isDirectory = item.isDirectory;
-                    results.push_back(entry);
-                }
-            };
-
-            for (const auto& item : pinnedItems) {
-                processItem(item, 0);
-            }
-            if (g_searchGeneration.load() != currentGen) return;
-
-            if (snap) {
-                for (const auto& item : snap->installedApps) {
-                    processItem(item, 1);
-                }
-                if (g_searchGeneration.load() != currentGen) return;
-
-                for (const auto& item : snap->frequentFolders) {
-                    processItem(item, 1);
-                }
-                if (g_searchGeneration.load() != currentGen) return;
-
-                const size_t totalUserFiles = snap->userFiles.size();
-                for (size_t i = 0; i < totalUserFiles; ++i) {
-                    if ((i & 2047) == 0) {
-                        if (g_searchGeneration.load() != currentGen) return;
-                    }
-                    const auto& cf = snap->userFiles[i];
-                    int score = AppIndexer::CalculateCompactScoreFast(cf, lowerQuery, convertedQuery, tokens, convertedTokens);
-                    if (score > 0) {
-                        SearchResultEntry entry;
-                        entry.source = 2;
-                        entry.sourceIndex = (uint32_t)i;
-                        entry.score = (int16_t)score;
-                        entry.isDirectory = cf.isDirectory;
-                        results.push_back(entry);
-                    }
-                }
-            }
-
-            if (g_searchGeneration.load() != currentGen) return;
-
-            std::sort(results.begin(), results.end(), [&](const SearchResultEntry& a, const SearchResultEntry& b) {
-                if (a.score != b.score) return a.score > b.score;
-                if (a.isDirectory != b.isDirectory) return a.isDirectory > b.isDirectory;
-                size_t lenA = (a.source == 2 && snap) ? snap->userFiles[a.sourceIndex].name.length() : (a.sourceIndex < matchedApps.size() ? matchedApps[a.sourceIndex].name.length() : 0);
-                size_t lenB = (b.source == 2 && snap) ? snap->userFiles[b.sourceIndex].name.length() : (b.sourceIndex < matchedApps.size() ? matchedApps[b.sourceIndex].name.length() : 0);
-                return lenA < lenB;
-            });
-
-            if (g_searchGeneration.load() == currentGen) {
-                auto* pPayload = new SearchPayload();
-                pPayload->searchApps = std::move(matchedApps);
-                pPayload->results = std::move(results);
-                if (!PostMessageW(targetWnd, WM_APP_SEARCH_COMPLETE, (WPARAM)currentGen, (LPARAM)pPayload)) {
-                    delete pPayload;
-                }
-            }
-        }).detach();
+        EnsureSearchWorker();
+        {
+            std::lock_guard<std::mutex> lock(g_searchWorkerMutex);
+            g_searchWorkerQuery = std::move(sQuery);
+            g_searchWorkerGeneration = currentGen;
+            g_searchWorkerHasWork = true;
+        }
+        g_searchWorkerCv.notify_one();
     }
 
     static void Toggle(bool show) {

@@ -33,6 +33,9 @@ public:
                 g_hFontSearch = CreateFontW(17, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                     DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                     DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI Variable Text");
+                if (!g_hFontSearch) {
+                    OutputDebugStringW(L"Perdanga11: Failed to create search font\n");
+                }
 
                 MenuRenderer::InitFonts();
                 Config::LoadTabs();
@@ -45,13 +48,17 @@ public:
                     hwnd, (HMENU)ID_SEARCH_BOX, GetModuleHandle(nullptr), nullptr
                 );
 
-                SendMessageW(g_hSearchEdit, WM_SETFONT, (WPARAM)g_hFontSearch, TRUE);
-                SetWindowSubclass(g_hSearchEdit, SearchEditSubclass, 0, 0);
+                if (g_hSearchEdit) {
+                    if (g_hFontSearch) SendMessageW(g_hSearchEdit, WM_SETFONT, (WPARAM)g_hFontSearch, TRUE);
+                    if (!SetWindowSubclass(g_hSearchEdit, SearchEditSubclass, 0, 0)) { OutputDebugStringW(L"Perdanga11: SetWindowSubclass failed for search edit\\n"); }
 
-                const wchar_t* cueText = Config::IsRussian()
-                    ? L"\x041F\x043E\x0438\x0441\x043A \x043F\x0440\x0438\x043B\x043E\x0436\x0435\x043D\x0438\x0439 \x0438 \x0444\x0430\x0439\x043B\x043E\x0432..."
-                    : L"Type here to search...";
-                SendMessageW(g_hSearchEdit, EM_SETCUEBANNER, FALSE, (LPARAM)cueText);
+                    const wchar_t* cueText = Config::IsRussian()
+                        ? L"\x041F\x043E\x0438\x0441\x043A \x043F\x0440\x0438\x043B\x043E\x0436\x0435\x043D\x0438\x0439 \x0438 \x0444\x0430\x0439\x043B\x043E\x0432..."
+                        : L"Type here to search...";
+                    SendMessageW(g_hSearchEdit, EM_SETCUEBANNER, FALSE, (LPARAM)cueText);
+                } else {
+                    OutputDebugStringW(L"Perdanga11: Failed to create search edit control\n");
+                }
 
                 SetTimer(hwnd, TIMER_UPDATE_RECT, 2500, nullptr);
                 SetTimer(hwnd, TIMER_INIT_TASKBAR_POLL, 200, nullptr);
@@ -140,7 +147,6 @@ public:
                         g_hoveredIndex = -1;
                         g_showTooltip = false;
                         InvalidateGridArea();
-                        SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
                     }
                     delete pPayload;
                 }
@@ -153,8 +159,18 @@ public:
                 bool isDark = Config::IsDarkMode();
                 SetTextColor(hdcEdit, isDark ? RGB(255, 255, 255) : RGB(20, 20, 20));
                 SetBkColor(hdcEdit, isDark ? RGB(34, 34, 34) : RGB(255, 255, 255));
-                static HBRUSH hbrDark = CreateSolidBrush(RGB(34, 34, 34));
-                static HBRUSH hbrLight = CreateSolidBrush(RGB(255, 255, 255));
+                static HBRUSH hbrDark = nullptr;
+                static HBRUSH hbrLight = nullptr;
+                static bool brushInitialized = false;
+                static bool brushDarkMode = true;
+                if (!brushInitialized || brushDarkMode != isDark) {
+                    if (hbrDark) { DeleteObject(hbrDark); hbrDark = nullptr; }
+                    if (hbrLight) { DeleteObject(hbrLight); hbrLight = nullptr; }
+                    hbrDark = CreateSolidBrush(RGB(34, 34, 34));
+                    hbrLight = CreateSolidBrush(RGB(255, 255, 255));
+                    brushInitialized = true;
+                    brushDarkMode = isDark;
+                }
                 return (LRESULT)(isDark ? hbrDark : hbrLight);
             }
 
@@ -710,7 +726,7 @@ public:
                 bool isShiftHeld = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
 
                 if (PtInRect(&g_settingsButtonRect, pt)) {
-                    ShellExecuteW(nullptr, L"open", L"ms-settings:", nullptr, nullptr, SW_SHOWNORMAL);
+                    if ((INT_PTR)ShellExecuteW(nullptr, L"open", L"ms-settings:", nullptr, nullptr, SW_SHOWNORMAL) <= 32) OutputDebugStringW(L"Perdanga11: ShellExecuteW failed for settings\\n");
                     if (isShiftHeld) {
                         g_suppressCloseOnDeactivate = true;
                         SetTimer(hwnd, TIMER_RESET_DEACTIVATE, 600, nullptr);
@@ -723,7 +739,7 @@ public:
                 }
 
                 if (PtInRect(&g_explorerButtonRect, pt)) {
-                    ShellExecuteW(nullptr, L"open", L"explorer.exe", nullptr, nullptr, SW_SHOWNORMAL);
+                    if ((INT_PTR)ShellExecuteW(nullptr, L"open", L"explorer.exe", nullptr, nullptr, SW_SHOWNORMAL) <= 32) OutputDebugStringW(L"Perdanga11: ShellExecuteW failed for explorer\\n");
                     if (isShiftHeld) {
                         g_suppressCloseOnDeactivate = true;
                         SetTimer(hwnd, TIMER_RESET_DEACTIVATE, 600, nullptr);
@@ -736,7 +752,7 @@ public:
                 }
 
                 if (PtInRect(&g_downloadsButtonRect, pt)) {
-                    ShellExecuteW(nullptr, L"open", L"shell:Downloads", nullptr, nullptr, SW_SHOWNORMAL);
+                    if ((INT_PTR)ShellExecuteW(nullptr, L"open", L"shell:Downloads", nullptr, nullptr, SW_SHOWNORMAL) <= 32) OutputDebugStringW(L"Perdanga11: ShellExecuteW failed for downloads\\n");
                     if (isShiftHeld) {
                         g_suppressCloseOnDeactivate = true;
                         SetTimer(hwnd, TIMER_RESET_DEACTIVATE, 600, nullptr);
@@ -888,6 +904,12 @@ public:
                 return 0;
             }
 
+            case WM_ENDSESSION:
+                if (wParam) {
+                    DestroyWindow(hwnd);
+                }
+                return 0;
+
             case WM_DESTROY: {
                 KillTimer(hwnd, TIMER_ANIMATION);
                 KillTimer(hwnd, TIMER_UPDATE_RECT);
@@ -897,7 +919,13 @@ public:
                 KillTimer(hwnd, TIMER_LAUNCH_FLASH);
                 KillTimer(hwnd, TIMER_RESET_DEACTIVATE);
                 KillTimer(hwnd, TIMER_BLOCK_START);
-                if (g_hFontSearch) DeleteObject(g_hFontSearch);
+                StopSearchWorker();
+                Config::StopAsyncIndexing();
+                if (g_hSearchEdit) {
+                    RemoveWindowSubclass(g_hSearchEdit, SearchEditSubclass, 0);
+                    g_hSearchEdit = nullptr;
+                }
+                if (g_hFontSearch) { DeleteObject(g_hFontSearch); g_hFontSearch = nullptr; }
 
                 MenuRenderer::FreeFonts();
                 PostQuitMessage(0);
@@ -917,7 +945,12 @@ public:
         wc.hIcon = LoadIconW(hInstance, MAKEINTRESOURCEW(IDI_APP_ICON));
         wc.hIconSm = LoadIconW(hInstance, MAKEINTRESOURCEW(IDI_APP_ICON));
         wc.hbrBackground = nullptr;
-        RegisterClassExW(&wc);
+        if (!RegisterClassExW(&wc)) {
+            DWORD err = GetLastError();
+            if (err != ERROR_CLASS_ALREADY_EXISTS) {
+                return nullptr;
+            }
+        }
 
         HWND hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
@@ -927,6 +960,7 @@ public:
             0, 0, MENU_WIDTH, MENU_HEIGHT,
             nullptr, nullptr, hInstance, nullptr
         );
+        if (!hwnd) return nullptr;
 
         UpdateThemeAttributes(hwnd);
 
@@ -1043,9 +1077,15 @@ inline DWORD WINAPI Hooks::StartMenuWatcherThreadProc(LPVOID) {
         if (!g_startWatcherRunning) break;
 
         if (dwWait == WAIT_OBJECT_0) {
-            if (!g_lastSearchItemName.empty() && (GetTickCount() - g_lastSearchItemTick < 8000)) {
-                std::wstring target = g_lastSearchItemName;
-                g_lastSearchItemName.clear();
+            std::wstring target;
+            {
+                std::lock_guard<std::mutex> lock(g_searchItemMutex);
+                if (!g_lastSearchItemName.empty() && (GetTickCount() - g_lastSearchItemTick < 8000)) {
+                    target = g_lastSearchItemName;
+                    g_lastSearchItemName.clear();
+                }
+            }
+            if (!target.empty()) {
                 if (MenuState::PinAppByName(target)) {
                     PostMessageW(g_hTargetWnd, WM_APP_INDEX_READY, 0, 0);
                     PostMessageW(g_hTargetWnd, WM_PAINT, 0, 0);
@@ -1069,39 +1109,63 @@ inline LRESULT CALLBACK Hooks::LowLevelMouseProc(int nCode, WPARAM wParam, LPARA
             HWND hTop = hUnder ? GetAncestor(hUnder, GA_ROOT) : nullptr;
             if (!hTop) hTop = hUnder;
             if (hTop && (IsNativeSearchWindow(hTop) || IsNativeStartWindow(hTop) || (hUnder && (IsNativeSearchWindow(hUnder) || IsNativeStartWindow(hUnder))))) {
-                std::thread([hTop, pt]() {
-                    std::wstring target = GetSearchElementAtPoint(hTop, pt);
-                    std::wstring clean = CleanAppName(target);
-                    if (!clean.empty()) {
-                        g_lastSearchItemName = clean;
-                        g_lastSearchItemTick = GetTickCount();
-                    }
-                }).detach();
+                bool expected = false;
+                if (g_searchLookupInProgress.compare_exchange_strong(expected, true)) {
+                    std::thread([hTop, pt]() {
+                        struct LookupGuard {
+                            std::atomic<bool>& flag;
+                            ~LookupGuard() { flag.store(false); }
+                        } guard{ g_searchLookupInProgress };
+                        std::wstring target = GetSearchElementAtPoint(hTop, pt);
+                        std::wstring clean = CleanAppName(target);
+                        if (!clean.empty()) {
+                            std::lock_guard<std::mutex> lock(g_searchItemMutex);
+                            g_lastSearchItemName = clean;
+                            g_lastSearchItemTick = GetTickCount();
+                        }
+                    }).detach();
+                }
             }
         }
 
         if (wParam == WM_LBUTTONDOWN) {
-            if (!g_lastSearchItemName.empty() && (GetTickCount() - g_lastSearchItemTick < 10000)) {
-                std::wstring target = g_lastSearchItemName;
-                g_lastSearchItemName.clear();
+            std::wstring target;
+            {
+                std::lock_guard<std::mutex> lock(g_searchItemMutex);
+                if (!g_lastSearchItemName.empty() && (GetTickCount() - g_lastSearchItemTick < 10000)) {
+                    target = g_lastSearchItemName;
+                    g_lastSearchItemName.clear();
+                }
+            }
+            if (!target.empty()) {
                 HWND hUnder = WindowFromPoint(pt);
                 if (hUnder) {
                     HWND hTop = GetAncestor(hUnder, GA_ROOT);
                     if (!hTop) hTop = hUnder;
-                    std::thread([hTop, pt, target]() {
-                        std::wstring action = GetSearchElementAtPoint(hTop, pt);
-                        if (IsPinToStartAction(action)) {
-                            if (MenuState::PinAppByName(target)) {
-                                PostMessageW(g_hTargetWnd, WM_APP_INDEX_READY, 0, 0);
-                                PostMessageW(g_hTargetWnd, WM_PAINT, 0, 0);
+                    bool expected = false;
+                    if (g_searchLookupInProgress.compare_exchange_strong(expected, true)) {
+                        std::thread([hTop, pt, target]() {
+                            struct LookupGuard {
+                                std::atomic<bool>& flag;
+                                ~LookupGuard() { flag.store(false); }
+                            } guard{ g_searchLookupInProgress };
+                            std::wstring action = GetSearchElementAtPoint(hTop, pt);
+                            HWND targetWnd = g_hTargetWnd;
+                            if (targetWnd && IsWindow(targetWnd)) {
+                                if (IsPinToStartAction(action)) {
+                                    if (MenuState::PinAppByName(target)) {
+                                        PostMessageW(targetWnd, WM_APP_INDEX_READY, 0, 0);
+                                        PostMessageW(targetWnd, WM_PAINT, 0, 0);
+                                    }
+                                } else if (IsUnpinFromStartAction(action)) {
+                                    if (MenuState::UnpinAppByName(target)) {
+                                        PostMessageW(targetWnd, WM_APP_INDEX_READY, 0, 0);
+                                        PostMessageW(targetWnd, WM_PAINT, 0, 0);
+                                    }
+                                }
                             }
-                        } else if (IsUnpinFromStartAction(action)) {
-                            if (MenuState::UnpinAppByName(target)) {
-                                PostMessageW(g_hTargetWnd, WM_APP_INDEX_READY, 0, 0);
-                                PostMessageW(g_hTargetWnd, WM_PAINT, 0, 0);
-                            }
-                        }
-                    }).detach();
+                        }).detach();
+                    }
                 }
             }
         }

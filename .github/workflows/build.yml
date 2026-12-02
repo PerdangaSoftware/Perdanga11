@@ -1,0 +1,47 @@
+name: Build
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build
+        shell: cmd
+        run: build.bat
+
+      - name: Static analysis (cppcheck, optional)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          choco install cppcheck -y --no-progress
+          cppcheck --version
+          cppcheck --enable=warning,style,performance,portability --std=c++17 --inline-suppr --suppress=missingIncludeSystem -I src src installer 2> cppcheck-report.txt
+          Get-Content cppcheck-report.txt | Select-Object -First 200
+
+      - name: MSVC /analyze (optional)
+        shell: cmd
+        continue-on-error: true
+        run: |
+          if not exist build mkdir build
+          rc.exe /i "src" /fo "build\\resource.res" src\\resource.rc
+          cl.exe /analyze /W4 /permissive- /EHsc /std:c++17 /utf-8 /I"src" /c /Fo"build\\\\" src\\main.cpp
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Perdanga11-bin
+          path: |
+            bin/Perdanga11.exe
+            bin/config.ini
+            cppcheck-report.txt
+          if-no-files-found: warn
