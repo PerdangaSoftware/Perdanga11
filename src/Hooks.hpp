@@ -7,7 +7,10 @@
 #include <string>
 #include <mutex>
 #include <atomic>
+#include <thread>
+#include <condition_variable>
 #include "Config.hpp"
+#include "Log.hpp"
 
 #define WM_APP_TOGGLE_MENU         (WM_USER + 2)
 #define WM_APP_CLOSE_MENU          (WM_USER + 3)
@@ -24,6 +27,61 @@ public:
     static inline DWORD g_lastSearchItemTick = 0;
     static inline std::mutex g_searchItemMutex;
     static inline std::atomic<bool> g_searchLookupInProgress{ false };
+    enum class LookupJobKind : uint8_t { None = 0, StoreName = 1, PinOrUnpin = 2 };
+    struct LookupJob {
+        LookupJobKind kind = LookupJobKind::None;
+        HWND hTop = nullptr;
+        POINT pt = { 0, 0 };
+        std::wstring target;
+    };
+    static inline std::mutex g_lookupMutex;
+    static inline std::condition_variable g_lookupCv;
+    static inline std::thread g_lookupThread;
+    static inline bool g_lookupWorkerStarted = false;
+    static inline bool g_lookupWorkerStop = false;
+    static inline bool g_lookupHasJob = false;
+    static inline LookupJob g_lookupJob;
+
+    static void StartLookupWorker() {
+        std::lock_guard<std::mutex> lock(g_lookupMutex);
+        if (g_lookupWorkerStarted) return;
+        g_lookupWorkerStop = false;
+        g_lookupHasJob = false;
+        g_lookupWorkerStarted = true;
+        g_lookupThread = std::thread(LookupWorkerProc, nullptr);
+    }
+
+    static void StopLookupWorker() {
+        {
+            std::lock_guard<std::mutex> lock(g_lookupMutex);
+            if (!g_lookupWorkerStarted) return;
+            g_lookupWorkerStop = true;
+            g_lookupHasJob = false;
+        }
+        g_lookupCv.notify_all();
+        if (g_lookupThread.joinable()) {
+            g_lookupThread.join();
+        }
+        std::lock_guard<std::mutex> lock(g_lookupMutex);
+        g_lookupWorkerStarted = false;
+        g_lookupWorkerStop = false;
+        g_lookupJob = {};
+    }
+
+    static void EnqueueLookup(LookupJob job) {
+        {
+            std::lock_guard<std::mutex> lock(g_lookupMutex);
+            if (!g_lookupWorkerStarted || g_lookupWorkerStop) {
+                g_searchLookupInProgress.store(false);
+                return;
+            }
+            g_lookupJob = std::move(job);
+            g_lookupHasJob = true;
+        }
+        g_lookupCv.notify_one();
+    }
+
+    static DWORD WINAPI LookupWorkerProc(LPVOID);
     static inline IUIAutomation* g_pUIAutomation = nullptr;
     static inline HANDLE g_hStartWatcherThread = nullptr;
     static inline std::atomic<bool> g_startWatcherRunning{ false };
@@ -229,7 +287,9 @@ public:
         bool startButtonResolved = false;
         IUIAutomation* pAutomation = nullptr;
         HRESULT hr = CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_IUIAutomation, (void**)&pAutomation);
-        if (SUCCEEDED(hr) && pAutomation) {
+        if (FAILED(hr) || !pAutomation) {
+            Log::HresultError(L"CoCreateInstance(CUIAutomation, UpdateStartButtonRect)", hr);
+        } else {
             IUIAutomationElement* pTaskbarElem = nullptr;
             if (SUCCEEDED(pAutomation->ElementFromHandle(hTaskbar, &pTaskbarElem)) && pTaskbarElem) {
                 VARIANT var;
@@ -573,19 +633,23 @@ public:
         }
         HRESULT hrCo = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
         bool needUninit = SUCCEEDED(hrCo);
-        if (SUCCEEDED(CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_IUIAutomation, (void**)&g_pUIAutomation))) {
-            // UIA available
+        if (FAILED(hrCo)) {
+            Log::HresultError(L"CoInitializeEx(HookThreadProc)", hrCo);
+        }
+        HRESULT hrUia = CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_IUIAutomation, (void**)&g_pUIAutomation);
+        if (FAILED(hrUia) || !g_pUIAutomation) {
+            Log::HresultError(L"CoCreateInstance(CUIAutomation, HookThreadProc)", hrUia);
         }
 
         if (Config::IsInterceptWinKeyEnabled()) {
             g_hKeyboardHook = SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelKeyboardProc, g_hInst, 0);
             if (!g_hKeyboardHook) {
-                OutputDebugStringW(L"Perdanga11: Failed to install WH_KEYBOARD_LL hook\n");
+                Log::Win32Error(L"SetWindowsHookExW(WH_KEYBOARD_LL)");
             }
         }
         g_hMouseHook = SetWindowsHookExW(WH_MOUSE_LL, LowLevelMouseProc, g_hInst, 0);
         if (!g_hMouseHook) {
-            OutputDebugStringW(L"Perdanga11: Failed to install WH_MOUSE_LL hook\n");
+            Log::Win32Error(L"SetWindowsHookExW(WH_MOUSE_LL)");
         }
 
         HANDLE hWaitEvents[1] = { g_hRegChangeEvent };
@@ -612,7 +676,7 @@ public:
                         if (enable && !g_hKeyboardHook) {
                             g_hKeyboardHook = SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelKeyboardProc, g_hInst, 0);
                             if (!g_hKeyboardHook) {
-                                OutputDebugStringW(L"Perdanga11: Failed to install WH_KEYBOARD_LL hook\n");
+                                Log::Win32Error(L"SetWindowsHookExW(WH_KEYBOARD_LL)");
                             }
                         } else if (!enable && g_hKeyboardHook) {
                             UnhookWindowsHookEx(g_hKeyboardHook);
@@ -647,14 +711,15 @@ public:
 
     static void Install(HWND targetWnd, HINSTANCE hInst) {
         if (g_hHookThread || g_hStartWatcherThread) return;
+        g_hTargetWnd = targetWnd;
+        g_hInst = hInst;
+        StartLookupWorker();
         g_startWatcherRunning = true;
         g_hStartWatcherThread = CreateThread(nullptr, 0, StartMenuWatcherThreadProc, nullptr, 0, nullptr);
         if (!g_hStartWatcherThread) {
             g_startWatcherRunning = false;
-            OutputDebugStringW(L"Perdanga11: Failed to create start watcher thread\n");
+            Log::Win32Error(L"CreateThread(StartMenuWatcherThreadProc)");
         }
-        g_hTargetWnd = targetWnd;
-        g_hInst = hInst;
 
         RegOpenKeyExW(HKEY_CURRENT_USER,
             L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
@@ -669,7 +734,7 @@ public:
 
         g_hHookThread = CreateThread(nullptr, 0, HookThreadProc, nullptr, 0, &g_hookThreadId);
         if (!g_hHookThread) {
-            OutputDebugStringW(L"Perdanga11: Failed to create hook thread\n");
+            Log::Win32Error(L"CreateThread(HookThreadProc)");
         }
 
         g_hWinEventHook = SetWinEventHook(
@@ -677,7 +742,7 @@ public:
             nullptr, WinEventProc, 0, 0,
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         if (!g_hWinEventHook) {
-            OutputDebugStringW(L"Perdanga11: Failed to install foreground WinEvent hook\n");
+            Log::Win32Error(L"SetWinEventHook(EVENT_SYSTEM_FOREGROUND)");
         }
 
         g_hWinEventShowHook = SetWinEventHook(
@@ -685,7 +750,7 @@ public:
             nullptr, WinEventProc, 0, 0,
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         if (!g_hWinEventShowHook) {
-            OutputDebugStringW(L"Perdanga11: Failed to install show WinEvent hook\n");
+            Log::Win32Error(L"SetWinEventHook(EVENT_OBJECT_SHOW)");
         }
     }
 
@@ -707,6 +772,7 @@ public:
             g_hHookThread = nullptr;
         }
         g_hookThreadId = 0;
+        StopLookupWorker();
 
         if (g_hKeyAdvanced) {
             RegCloseKey(g_hKeyAdvanced);

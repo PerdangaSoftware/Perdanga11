@@ -43,7 +43,7 @@ class MenuState {
 public:
     static inline HWND g_hWnd = nullptr;
     static inline HWND g_hSearchEdit = nullptr;
-    static inline bool g_isVisible = false;
+    static inline std::atomic<bool> g_isVisible{ false };
     static inline bool g_isAnimating = false;
     static inline bool g_animatingIn = false;
     static inline DWORD g_openTimestamp = 0;
@@ -56,7 +56,7 @@ public:
     static inline int g_animOffsetY = 20;
 
     static inline int g_justLaunchedIndex = -1;
-    static inline DWORD g_justLaunchedTime = 0;
+    static inline std::atomic<DWORD> g_justLaunchedTime{ 0 };
     static inline bool g_suppressCloseOnDeactivate = false;
 
     static const inline int MENU_WIDTH = 740;

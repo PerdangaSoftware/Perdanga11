@@ -12,6 +12,7 @@
 #include <tlhelp32.h>
 #include <string>
 #include <vector>
+#include <stdio.h>
 
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "shell32.lib")
@@ -134,6 +135,9 @@ static void TerminateExistingProcess(const wchar_t* processName, const std::wstr
         if (!hProc) continue;
         DWORD wait = WaitForSingleObject(hProc, 0);
         if (wait == WAIT_TIMEOUT) {
+            wchar_t msg[128] = { 0 };
+            swprintf_s(msg, L"Perdanga11 installer: fallback TerminateProcess pid=%lu\n", pid);
+            OutputDebugStringW(msg);
             TerminateProcess(hProc, 0);
             WaitForSingleObject(hProc, 2000);
         }

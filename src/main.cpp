@@ -34,6 +34,7 @@
 #include "MenuRenderer.hpp"
 #include "MenuInteraction.hpp"
 #include "MenuWindow.hpp"
+#include "Log.hpp"
 
 #define WM_TRAYICON         (WM_USER + 1)
 #define ID_TRAY_EXIT        2001
@@ -143,7 +144,9 @@ LRESULT CALLBACK SubclassedTrayProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM 
                     Hooks::SetWinKeyInterceptionEnabled(false);
                 }
             } else if (clicked == ID_TRAY_OPEN_CONFIG) {
-                if ((INT_PTR)ShellExecuteW(nullptr, L"open", Config::GetConfigPath().c_str(), nullptr, nullptr, SW_SHOWNORMAL) <= 32) OutputDebugStringW(L"Perdanga11: ShellExecuteW failed for config open\\n");
+                if ((INT_PTR)ShellExecuteW(nullptr, L"open", Config::GetConfigPath().c_str(), nullptr, nullptr, SW_SHOWNORMAL) <= 32) {
+                    Log::Win32Error(L"ShellExecuteW(config open)");
+                }
             } else if (clicked == ID_LANG_AUTO) {
                 Config::SetLanguage(AppLanguage::Auto);
                 MenuWindow::ReloadPinnedData();
@@ -233,6 +236,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
 
     HRESULT hrCo = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     if (FAILED(hrCo)) {
+        Log::HresultError(L"CoInitializeEx", hrCo);
         MessageBoxW(nullptr, L"Failed to initialize COM.", L"Perdanga11", MB_OK | MB_ICONERROR);
         if (hMutex) CloseHandle(hMutex);
         return 1;
@@ -240,7 +244,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
 
     Gdiplus::GdiplusStartupInput gdiplusStartupInput;
     ULONG_PTR gdiplusToken = 0;
-    if (Gdiplus::GdiplusStartup(&gdiplusToken, &gdiplusStartupInput, nullptr) != Gdiplus::Ok) {
+    Gdiplus::Status gdipStatus = Gdiplus::GdiplusStartup(&gdiplusToken, &gdiplusStartupInput, nullptr);
+    if (gdipStatus != Gdiplus::Ok) {
+        Log::Debugf(L"Perdanga11: GdiplusStartup failed (status=%d)\n", (int)gdipStatus);
         MessageBoxW(nullptr, L"Failed to initialize GDI+.", L"Perdanga11", MB_OK | MB_ICONERROR);
         CoUninitialize();
         if (hMutex) CloseHandle(hMutex);
@@ -274,14 +280,16 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
     }
     wcscpy_s(g_nid.szTip, L"Perdanga11");
     if (!Shell_NotifyIconW(NIM_ADD, &g_nid)) {
-        // Non-fatal: tray icon unavailable, app can still run.
+        Log::Win32Error(L"Shell_NotifyIconW(NIM_ADD)");
     }
 
     LONG_PTR prevProc = SetWindowLongPtrW(hMainWnd, GWLP_WNDPROC, (LONG_PTR)SubclassedTrayProc);
     SetWindowLongPtrW(hMainWnd, GWLP_USERDATA, prevProc);
 
     // Fallback hotkey: always available, even when Win key interception is disabled.
-    RegisterHotKey(hMainWnd, ID_HOTKEY_TOGGLE, MOD_CONTROL | MOD_ALT, VK_SPACE);
+    if (!RegisterHotKey(hMainWnd, ID_HOTKEY_TOGGLE, MOD_CONTROL | MOD_ALT, VK_SPACE)) {
+        Log::Win32Error(L"RegisterHotKey(Ctrl+Alt+Space)");
+    }
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0)) {

@@ -14,6 +14,7 @@
 #include <mutex>
 #include <memory>
 #include <atomic>
+#include "Log.hpp"
 
 #define WM_APP_INDEX_READY      (WM_USER + 4)
 #define WM_APP_SEARCH_COMPLETE  (WM_USER + 5)
@@ -432,17 +433,19 @@ public:
                 RegSetValueExW(hKey, L"BrowserFlags", 0, REG_DWORD, (const BYTE*)&browserFlags, sizeof(DWORD));
 
                 HKEY hCmd = nullptr;
-                if (RegCreateKeyExW(hKey, L"command", 0, nullptr, REG_OPTION_NON_VOLATILE, KEY_WRITE, nullptr, &hCmd, nullptr) == ERROR_SUCCESS) {
-                    if (RegSetValueExW(hCmd, nullptr, 0, REG_SZ, (const BYTE*)cmdStr.c_str(), (DWORD)((cmdStr.length() + 1) * sizeof(wchar_t))) != ERROR_SUCCESS) {
-                        OutputDebugStringW(L"Perdanga11: Failed to write shell command value\n");
+                LSTATUS cmdRc = RegCreateKeyExW(hKey, L"command", 0, nullptr, REG_OPTION_NON_VOLATILE, KEY_WRITE, nullptr, &hCmd, nullptr);
+                if (cmdRc == ERROR_SUCCESS) {
+                    LSTATUS setRc = RegSetValueExW(hCmd, nullptr, 0, REG_SZ, (const BYTE*)cmdStr.c_str(), (DWORD)((cmdStr.length() + 1) * sizeof(wchar_t)));
+                    if (setRc != ERROR_SUCCESS) {
+                        Log::Debugf(L"Perdanga11: RegSetValueExW(shell command) failed (status=%ld)\n", (long)setRc);
                     }
                     RegCloseKey(hCmd);
                 } else {
-                    OutputDebugStringW(L"Perdanga11: Failed to create shell command key\n");
+                    Log::Debugf(L"Perdanga11: RegCreateKeyExW(shell command) failed (status=%ld)\n", (long)cmdRc);
                 }
                 RegCloseKey(hKey);
             } else {
-                OutputDebugStringW(L"Perdanga11: RegCreateKeyExW failed for shell context menu key\n");
+                Log::Debugf(L"Perdanga11: RegCreateKeyExW(shell context menu key) failed (status=%ld)\n", (long)st);
             }
         }
 

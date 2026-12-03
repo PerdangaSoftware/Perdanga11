@@ -9,9 +9,11 @@
 #include <dwmapi.h>
 #include <vector>
 #include <string>
+#include <atomic>
 #include "Config.hpp"
 #include "AppIndexer.hpp"
 #include "Hooks.hpp"
+#include "Log.hpp"
 
 #define ID_MENU_PIN_ACTION 3000
 #define ID_MENU_RUN_ADMIN 3001
@@ -33,7 +35,7 @@ class MenuInteraction {
 public:
     static inline bool g_isPowerMenuOpen = false;
     static inline int g_powerMenuHoverIndex = -1;
-    static inline bool g_isModalDialogOpen = false;
+    static inline std::atomic<bool> g_isModalDialogOpen{ false };
 
     static void ApplyMenuTheme() {
         typedef enum PreferredAppMode {
@@ -75,21 +77,21 @@ public:
 
     static void DoSleep() {
         if (!SetSuspendState(FALSE, TRUE, FALSE)) {
-            if ((INT_PTR)ShellExecuteW(nullptr, L"open", L"rundll32.exe", L"powrprof.dll,SetSuspendState 0,1,0", nullptr, SW_HIDE) <= 32) OutputDebugStringW(L"Perdanga11: ShellExecuteW failed for sleep fallback\\n");
+            if ((INT_PTR)ShellExecuteW(nullptr, L"open", L"rundll32.exe", L"powrprof.dll,SetSuspendState 0,1,0", nullptr, SW_HIDE) <= 32) Log::Debug(L"Perdanga11: ShellExecuteW failed for sleep fallback\n");
         }
     }
 
     static void DoShutdown() {
         EnableShutdownPrivilege();
         if (!ExitWindowsEx(EWX_SHUTDOWN | EWX_POWEROFF | EWX_FORCEIFHUNG, SHTDN_REASON_MAJOR_OPERATINGSYSTEM | SHTDN_REASON_MINOR_UPGRADE)) {
-            if ((INT_PTR)ShellExecuteW(nullptr, L"open", L"shutdown.exe", L"/s /t 0", nullptr, SW_HIDE) <= 32) OutputDebugStringW(L"Perdanga11: ShellExecuteW failed for shutdown fallback\\n");
+            if ((INT_PTR)ShellExecuteW(nullptr, L"open", L"shutdown.exe", L"/s /t 0", nullptr, SW_HIDE) <= 32) Log::Debug(L"Perdanga11: ShellExecuteW failed for shutdown fallback\n");
         }
     }
 
     static void DoRestart() {
         EnableShutdownPrivilege();
         if (!ExitWindowsEx(EWX_REBOOT | EWX_FORCEIFHUNG, SHTDN_REASON_MAJOR_OPERATINGSYSTEM | SHTDN_REASON_MINOR_UPGRADE)) {
-            if ((INT_PTR)ShellExecuteW(nullptr, L"open", L"shutdown.exe", L"/r /t 0", nullptr, SW_HIDE) <= 32) OutputDebugStringW(L"Perdanga11: ShellExecuteW failed for restart fallback\\n");
+            if ((INT_PTR)ShellExecuteW(nullptr, L"open", L"shutdown.exe", L"/r /t 0", nullptr, SW_HIDE) <= 32) Log::Debug(L"Perdanga11: ShellExecuteW failed for restart fallback\n");
         }
     }
 
@@ -122,6 +124,16 @@ public:
             }
         }
 
+        const bool isWebTarget = item.target.rfind(L"http://", 0) == 0 || item.target.rfind(L"https://", 0) == 0;
+        if (isWebTarget) {
+            std::wstring prompt = Config::IsRussian()
+                ? (L"\x041E\x0442\x043A\x0440\x044B\x0442\x044C \x0441\x0441\x044B\x043B\x043A\x0443?\n\n" + item.target)
+                : (L"Open this link?\n\n" + item.target);
+            if (MessageBoxW(nullptr, prompt.c_str(), L"Perdanga11", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) {
+                return;
+            }
+        }
+
         if (asAdmin) {
             const wchar_t* msg = Config::IsRussian()
                 ? L"\x0417\x0430\x043F\x0443\x0441\x0442\x0438\x0442\x044C \x044D\x0442\x043E\x0442 \x044D\x043B\x0435\x043C\x0435\x043D\x0442 \x043E\x0442 \x0438\x043C\x0435\x043D\x0438 \x0430\x0434\x043C\x0438\x043D\x0438\x0441\x0442\x0440\x0430\x0442\x043E\x0440\x0430?"
@@ -131,10 +143,14 @@ public:
             }
         }
 
+        {
+            std::wstring dbg = L"Perdanga11: ExecuteApp target=" + item.target + L"\n";
+            Log::Debug(dbg.c_str());
+        }
         Hooks::DismissNativeShellOverlays();
         HINSTANCE hRes = ShellExecuteW(nullptr, asAdmin ? L"runas" : L"open", item.target.c_str(), item.arguments.c_str(), nullptr, SW_SHOWNORMAL);
         if ((INT_PTR)hRes <= 32) {
-            OutputDebugStringW(L"Perdanga11: ShellExecuteW failed for ExecuteApp\n");
+            Log::Debugf(L"Perdanga11: ShellExecuteW failed for ExecuteApp (code=%Id)\n", (INT_PTR)hRes);
         }
     }
 
@@ -167,7 +183,7 @@ public:
     static void OpenItemLocation(const AppItem& item) {
         std::wstring target = AppIndexer::ResolveItemRealTargetPath(item);
         std::wstring param = L"/select,\"" + target + L"\"";
-        if ((INT_PTR)ShellExecuteW(nullptr, L"open", L"explorer.exe", param.c_str(), nullptr, SW_SHOWNORMAL) <= 32) OutputDebugStringW(L"Perdanga11: ShellExecuteW failed for OpenItemLocation\\n");
+        if ((INT_PTR)ShellExecuteW(nullptr, L"open", L"explorer.exe", param.c_str(), nullptr, SW_SHOWNORMAL) <= 32) Log::Debug(L"Perdanga11: ShellExecuteW failed for OpenItemLocation\n");
     }
 
     static bool PromptAddFile(HWND hWnd, std::wstring& outName, std::wstring& outPath) {
@@ -400,7 +416,13 @@ public:
             wc.lpszClassName = L"PerdangaCleanModalDialog";
             wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
             wc.hbrBackground = nullptr;
-            RegisterClassExW(&wc);
+            if (!RegisterClassExW(&wc)) {
+                DWORD err = GetLastError();
+                if (err != ERROR_CLASS_ALREADY_EXISTS) {
+                    Log::Debugf(L"Perdanga11: RegisterClassExW(PerdangaCleanModalDialog) failed (GetLastError=%lu)\n", err);
+                    return false;
+                }
+            }
             s_classRegistered = true;
         }
 
@@ -419,6 +441,10 @@ public:
             dlgX, dlgY, dlgW, dlgH,
             hParent, nullptr, GetModuleHandle(nullptr), &state
         );
+        if (!hDlg) {
+            Log::Win32Error(L"CreateWindowExW(rename dialog)");
+            return false;
+        }
 
         BOOL bDark = isDark;
         DwmSetWindowAttribute(hDlg, DWMWA_USE_IMMERSIVE_DARK_MODE, &bDark, sizeof(bDark));

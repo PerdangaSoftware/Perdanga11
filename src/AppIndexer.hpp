@@ -16,6 +16,7 @@
 #include <mutex>
 #include <memory>
 #include <atomic>
+#include "Log.hpp"
 
 class IconCache {
 private:
@@ -836,7 +837,11 @@ public:
     static void StartAsyncIndexing(HWND notifyWnd) {
         StopAsyncIndexing();
         g_indexThread = std::thread([notifyWnd]() {
-            CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+            HRESULT hrCo = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+            bool needUninit = SUCCEEDED(hrCo);
+            if (FAILED(hrCo)) {
+                Log::HresultError(L"CoInitializeEx(AppIndexer thread)", hrCo);
+            }
 
             std::vector<AppItem> apps;
             std::unordered_set<std::wstring> seenNames;
@@ -909,7 +914,7 @@ public:
                 PostMessageW(notifyWnd, WM_APP_INDEX_READY, 0, 0);
             }
 
-            CoUninitialize();
+            if (needUninit) CoUninitialize();
         });
     }
 
