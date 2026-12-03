@@ -61,7 +61,7 @@ Perdanga11/
 
 ### Prerequisites
 
-1. **Windows 10 / 11 (64-bit)**
+1. **Windows 11 (64-bit)**
 2. **Visual Studio 2022** (or MSVC Build Tools) with the **"Desktop development with C++"** workload.
 3. **Inno Setup 6** (Optional, required only for compiling the setup installer wizard).
 
@@ -83,13 +83,4 @@ The script will automatically:
 - Compile and link `bin\Perdanga11.exe`.
 - Prepare high-resolution installer artwork from `assets\logo\perdanga11.png`.
 - Compile the setup installer (`dist\Perdanga11_Setup.exe`) if Inno Setup is present.
-- Launch `Perdanga11.exe` immediately for testing.
-
-
-<br>
-
-<div align="center">
-  <img src="https://raw.githubusercontent.com/PerdangaSoftware/Perdanga11/refs/heads/main/assets/ico/perdanga11.ico" width="80" alt="perdanga11.ico"/>
-  <br><br>
-  <h2>Perdanga Forever!</h2>
-</div>
+- Launch `Perdanga11.exe`.

@@ -1,1 +1,4 @@
+#include <windows.h>
+
 101 ICON "assets\\ico\\perdanga11.ico"
+1 RT_MANIFEST "app.manifest"

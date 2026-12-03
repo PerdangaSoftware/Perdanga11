@@ -133,6 +133,7 @@ public:
     }
 
     static void DrawSearchBar(Gdiplus::Graphics& g, const RECT& rc, bool hasSearchText, bool editHasFocus) {
+        (void)hasSearchText;
         float padX = 52.0f;
         float padY = 20.0f;
         float h = 34.0f;
@@ -181,6 +182,7 @@ public:
                               const RECT& scrollRightRect, bool scrollRightHovered,
                               const RECT& addTabRect, bool addTabHovered,
                               const RECT& toggleRect, bool isAllAppsMode, bool toggleHov) {
+        (void)rc;
 
         Gdiplus::StringFormat centerFormat;
         centerFormat.SetAlignment(Gdiplus::StringAlignmentCenter);
@@ -290,6 +292,7 @@ public:
                               const RECT& dwnRect, bool dwnHovered,
                               bool isSearchMode = false, int searchResultCount = 0,
                               const std::wstring& hoveredItemPath = L"") {
+        (void)hoveredItemPath;
         float footerY = (float)rc.bottom - 52.0f;
 
         if (!isSearchMode) {
@@ -539,6 +542,7 @@ public:
     }
 
     static void DrawSearchTableHeader(Gdiplus::Graphics& g, const RECT& rc) {
+        (void)rc;
         Gdiplus::RectF hdrRect(32.0f, 66.0f, 676.0f, 28.0f);
         Gdiplus::GraphicsPath hdrPath;
         AddRoundedRectToPath(hdrPath, hdrRect, 6.0f);
@@ -582,6 +586,7 @@ public:
                               int startX, int startY, int rowHeight, int viewportHeight,
                               int scrollY, int hoveredIndex,
                               int justLaunchedIdx, DWORD justLaunchedTime) {
+        (void)rc;
         int savedDC = SaveDC(memDC);
         HRGN hGdiClipRgn = CreateRectRgn(startX - 2, startY, startX + 680, startY + viewportHeight);
         SelectClipRgn(memDC, hGdiClipRgn);
@@ -767,7 +772,7 @@ public:
         AddRoundedRectToPath(thumbPath, scrollThumbRect, cornerRadius);
 
         int alpha = isDragging ? 180 : (isHovered ? 130 : 70);
-        Gdiplus::Color thumbColor = Config::IsDarkMode() ? Gdiplus::Color(alpha, 255, 255, 255) : Gdiplus::Color(alpha, 0, 0, 0);
+        Gdiplus::Color thumbColor = Config::IsDarkMode() ? Gdiplus::Color(static_cast<BYTE>(alpha), 255, 255, 255) : Gdiplus::Color(static_cast<BYTE>(alpha), 0, 0, 0);
         Gdiplus::SolidBrush thumbBrush(thumbColor);
         g.FillPath(&thumbBrush, &thumbPath);
     }

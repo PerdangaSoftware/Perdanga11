@@ -13,6 +13,8 @@
 #include <thread>
 #include <mutex>
 #include <memory>
+#include <atomic>
+#include "Log.hpp"
 
 #define WM_APP_INDEX_READY      (WM_USER + 4)
 #define WM_APP_SEARCH_COMPLETE  (WM_USER + 5)
@@ -79,21 +81,20 @@ struct IndexSnapshot {
 class FastChar {
 public:
     static inline wchar_t s_lowerTable[65536];
-    static inline bool s_initialized = false;
 
     static void EnsureInit() {
-        if (!s_initialized) {
+        static const bool s_init = []() {
             for (DWORD i = 0; i < 65536; ++i) {
-                wchar_t c = (wchar_t)i;
-                CharLowerBuffW(&c, 1);
-                s_lowerTable[i] = c;
+                s_lowerTable[i] = (wchar_t)i;
             }
-            s_initialized = true;
-        }
+            CharLowerBuffW(s_lowerTable, 65536);
+            return true;
+        }();
+        (void)s_init;
     }
 
     static inline wchar_t ToLower(wchar_t c) {
-        if (!s_initialized) EnsureInit();
+        EnsureInit();
         return s_lowerTable[(uint16_t)c];
     }
 };
@@ -106,8 +107,9 @@ public:
     static inline std::vector<TabDefinition> g_tabs;
     static inline int g_activeTabIndex = 0;
     static inline std::mutex g_indexMutex;
-    static inline bool g_isIndexingComplete = false;
+    static inline std::atomic<bool> g_isIndexingComplete{ false };
     static inline AppLanguage g_configuredLanguage = AppLanguage::Auto;
+    static inline bool g_interceptWinKey = true;
     static inline bool g_cachedDarkMode = true;
 
     static void UpdateThemeCache() {
@@ -231,6 +233,16 @@ public:
         WritePrivateProfileStringW(L"Settings", L"Language", val, iniPath.c_str());
     }
 
+    static bool IsInterceptWinKeyEnabled() {
+        return g_interceptWinKey;
+    }
+
+    static void SetInterceptWinKey(bool enable) {
+        g_interceptWinKey = enable;
+        std::wstring iniPath = GetConfigPath();
+        WritePrivateProfileStringW(L"Settings", L"InterceptWinKey", enable ? L"1" : L"0", iniPath.c_str());
+    }
+
     static std::wstring GetTabDisplayName(const TabDefinition& tab) {
         if (tab.id == L"pinned" || _wcsicmp(tab.name.c_str(), L"pinned") == 0 || _wcsicmp(tab.name.c_str(), L"\x0417\x0430\x043A\x0440\x0435\x043F\x043B\x0435\x043D\x043E") == 0) {
             return IsRussian() ? L"\x0417\x0430\x043A\x0440\x0435\x043F\x043B\x0435\x043D\x043E" : L"Pinned";
@@ -348,9 +360,26 @@ public:
         WritePrivateProfileStringW(L"Folders", name.c_str(), nullptr, iniPath.c_str());
     }
 
+    static bool IsShellContextMenuRegistered(const std::wstring& exePath) {
+        const wchar_t* probeKey = L"Software\\Classes\\*\\shell\\Perdanga11.Pin\\command";
+        HKEY hCmd = nullptr;
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, probeKey, 0, KEY_READ, &hCmd) != ERROR_SUCCESS) return false;
+        wchar_t buf[MAX_PATH * 2] = { 0 };
+        DWORD size = sizeof(buf);
+        DWORD type = 0;
+        bool ok = false;
+        if (RegQueryValueExW(hCmd, nullptr, nullptr, &type, (LPBYTE)buf, &size) == ERROR_SUCCESS && type == REG_SZ) {
+            std::wstring expected = L"\"" + exePath + L"\" --pin \"%1\"";
+            ok = (_wcsicmp(buf, expected.c_str()) == 0);
+        }
+        RegCloseKey(hCmd);
+        return ok;
+    }
+
     static void RegisterShellContextMenu() {
         std::wstring exePath = GetExecutablePath();
         if (exePath.empty() || !DoesFileExist(exePath)) return;
+        if (IsShellContextMenuRegistered(exePath)) return;
 
         const wchar_t* parentKeys[] = {
             L"Software\\Classes\\exefile\\shell",
@@ -360,24 +389,13 @@ public:
             L"Software\\Classes\\Folder\\shell"
         };
 
+        // Remove only known legacy keys; avoid deleting unrelated perdanga11* entries.
+        const wchar_t* legacyKeys[] = { L"PinToPerdanga11", L"Perdanga11.Pin" };
         for (const wchar_t* parent : parentKeys) {
             HKEY hParent = nullptr;
             if (RegOpenKeyExW(HKEY_CURRENT_USER, parent, 0, KEY_READ | KEY_WRITE, &hParent) == ERROR_SUCCESS) {
-                wchar_t subKeyName[256];
-                DWORD index = 0;
-                DWORD nameLen = 256;
-                std::vector<std::wstring> toDelete;
-
-                while (RegEnumKeyExW(hParent, index++, subKeyName, &nameLen, nullptr, nullptr, nullptr, nullptr) == ERROR_SUCCESS) {
-                    std::wstring lower = ToLower(subKeyName);
-                    if (lower.rfind(L"perdanga11", 0) == 0 || lower == L"pintoperdanga11") {
-                        toDelete.push_back(subKeyName);
-                    }
-                    nameLen = 256;
-                }
-
-                for (const auto& k : toDelete) {
-                    RegDeleteTreeW(hParent, k.c_str());
+                for (const wchar_t* legacy : legacyKeys) {
+                    RegDeleteTreeW(hParent, legacy);
                 }
                 RegCloseKey(hParent);
             }
@@ -397,7 +415,8 @@ public:
 
         for (const wchar_t* subKey : registerKeys) {
             HKEY hKey = nullptr;
-            if (RegCreateKeyExW(HKEY_CURRENT_USER, subKey, 0, nullptr, REG_OPTION_NON_VOLATILE, KEY_WRITE, nullptr, &hKey, nullptr) == ERROR_SUCCESS) {
+            LSTATUS st = RegCreateKeyExW(HKEY_CURRENT_USER, subKey, 0, nullptr, REG_OPTION_NON_VOLATILE, KEY_WRITE, nullptr, &hKey, nullptr);
+            if (st == ERROR_SUCCESS) {
                 RegSetValueExW(hKey, nullptr, 0, REG_SZ, (const BYTE*)menuText, (DWORD)((wcslen(menuText) + 1) * sizeof(wchar_t)));
                 RegSetValueExW(hKey, L"MUIVerb", 0, REG_SZ, (const BYTE*)menuText, (DWORD)((wcslen(menuText) + 1) * sizeof(wchar_t)));
                 RegSetValueExW(hKey, L"Icon", 0, REG_SZ, (const BYTE*)iconStr.c_str(), (DWORD)((iconStr.length() + 1) * sizeof(wchar_t)));
@@ -413,11 +432,19 @@ public:
                 RegSetValueExW(hKey, L"BrowserFlags", 0, REG_DWORD, (const BYTE*)&browserFlags, sizeof(DWORD));
 
                 HKEY hCmd = nullptr;
-                if (RegCreateKeyExW(hKey, L"command", 0, nullptr, REG_OPTION_NON_VOLATILE, KEY_WRITE, nullptr, &hCmd, nullptr) == ERROR_SUCCESS) {
-                    RegSetValueExW(hCmd, nullptr, 0, REG_SZ, (const BYTE*)cmdStr.c_str(), (DWORD)((cmdStr.length() + 1) * sizeof(wchar_t)));
+                LSTATUS cmdRc = RegCreateKeyExW(hKey, L"command", 0, nullptr, REG_OPTION_NON_VOLATILE, KEY_WRITE, nullptr, &hCmd, nullptr);
+                if (cmdRc == ERROR_SUCCESS) {
+                    LSTATUS setRc = RegSetValueExW(hCmd, nullptr, 0, REG_SZ, (const BYTE*)cmdStr.c_str(), (DWORD)((cmdStr.length() + 1) * sizeof(wchar_t)));
+                    if (setRc != ERROR_SUCCESS) {
+                        Log::Debugf(L"Perdanga11: RegSetValueExW(shell command) failed (status=%ld)\n", (long)setRc);
+                    }
                     RegCloseKey(hCmd);
+                } else {
+                    Log::Debugf(L"Perdanga11: RegCreateKeyExW(shell command) failed (status=%ld)\n", (long)cmdRc);
                 }
                 RegCloseKey(hKey);
+            } else {
+                Log::Debugf(L"Perdanga11: RegCreateKeyExW(shell context menu key) failed (status=%ld)\n", (long)st);
             }
         }
 
@@ -605,6 +632,8 @@ public:
         else if (_wcsicmp(langBuf, L"en") == 0) g_configuredLanguage = AppLanguage::English;
         else g_configuredLanguage = AppLanguage::Auto;
 
+        g_interceptWinKey = GetPrivateProfileIntW(L"Settings", L"InterceptWinKey", 1, iniPath.c_str()) != 0;
+
         wchar_t tabsList[2048] = { 0 };
         GetPrivateProfileStringW(L"Settings", L"Tabs", L"", tabsList, 2048, iniPath.c_str());
 
@@ -768,6 +797,7 @@ public:
     }
 
     static void StartAsyncIndexing(HWND notifyWnd);
+    static void StopAsyncIndexing();
     static HICON ExtractCleanIcon(const std::wstring& path, bool isDir = false);
     static HICON GetDefaultFolderIcon();
 };
@@ -776,6 +806,10 @@ public:
 
 inline void Config::StartAsyncIndexing(HWND notifyWnd) {
     AppIndexer::StartAsyncIndexing(notifyWnd);
+}
+
+inline void Config::StopAsyncIndexing() {
+    AppIndexer::StopAsyncIndexing();
 }
 
 inline HICON Config::ExtractCleanIcon(const std::wstring& path, bool isDir) {

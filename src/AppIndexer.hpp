@@ -15,6 +15,8 @@
 #include <thread>
 #include <mutex>
 #include <memory>
+#include <atomic>
+#include "Log.hpp"
 
 class IconCache {
 private:
@@ -193,6 +195,8 @@ public:
 
 class AppIndexer {
 public:
+    static inline std::thread g_indexThread;
+    static inline std::atomic<bool> g_stopIndexing{ false };
     static HICON GetDefaultFolderIcon() {
         return IconCache::GetDefaultFolderIcon();
     }
@@ -441,6 +445,7 @@ public:
 
         if (hFind != INVALID_HANDLE_VALUE) {
             do {
+                if (g_stopIndexing.load()) break;
                 if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
 
                 std::wstring fullPath = directory + L"\\" + fd.cFileName;
@@ -575,10 +580,14 @@ public:
         return false;
     }
 
+    static constexpr size_t kMaxIndexedItems = 200000;
+
     static void ScanDirectoryFast(const std::wstring& directory, int maxDepth, int currentDepth,
                                   std::vector<std::wstring>& dirPool,
                                   std::vector<CompactFileItem>& outItems) {
+        if (g_stopIndexing.load()) return;
         if (currentDepth > maxDepth) return;
+        if (outItems.size() >= kMaxIndexedItems) return;
 
         std::wstring pattern = directory;
         if (pattern.back() != L'\\') pattern += L'\\';
@@ -612,6 +621,7 @@ public:
                 folderItem.lastWriteTime = fd.ftLastWriteTime;
                 folderItem.isDirectory = true;
                 outItems.push_back(std::move(folderItem));
+                if (outItems.size() >= kMaxIndexedItems) break;
 
                 std::wstring fullPath = directory;
                 if (fullPath.back() != L'\\') fullPath += L'\\';
@@ -630,12 +640,14 @@ public:
                 item.lastWriteTime = fd.ftLastWriteTime;
                 item.isDirectory = false;
                 outItems.push_back(std::move(item));
+                if (outItems.size() >= kMaxIndexedItems) break;
             }
         } while (FindNextFileW(hFind, &fd));
 
         FindClose(hFind);
 
         for (const auto& sub : subdirs) {
+            if (outItems.size() >= kMaxIndexedItems) break;
             ScanDirectoryFast(sub, maxDepth, currentDepth + 1, dirPool, outItems);
         }
     }
@@ -643,6 +655,7 @@ public:
     static void ScanDriveRoot(const std::wstring& rootDir,
                               std::vector<std::wstring>& dirPool,
                               std::vector<CompactFileItem>& items) {
+        if (g_stopIndexing.load()) return;
         std::wstring pattern = rootDir;
         if (pattern.back() != L'\\') pattern += L'\\';
         pattern += L'*';
@@ -675,6 +688,7 @@ public:
                 folderItem.lastWriteTime = fd.ftLastWriteTime;
                 folderItem.isDirectory = true;
                 items.push_back(std::move(folderItem));
+                if (items.size() >= kMaxIndexedItems) break;
 
                 std::wstring fullPath = rootDir;
                 if (fullPath.back() != L'\\') fullPath += L'\\';
@@ -693,12 +707,14 @@ public:
                 item.lastWriteTime = fd.ftLastWriteTime;
                 item.isDirectory = false;
                 items.push_back(std::move(item));
+                if (items.size() >= kMaxIndexedItems) break;
             }
         } while (FindNextFileW(hFind, &fd));
 
         FindClose(hFind);
 
         for (const auto& sub : subdirs) {
+            if (items.size() >= kMaxIndexedItems) break;
             ScanDirectoryFast(sub, 32, 1, dirPool, items);
         }
     }
@@ -710,6 +726,7 @@ public:
 
         DWORD drives = GetLogicalDrives();
         for (int i = 0; i < 26; ++i) {
+            if (items.size() >= kMaxIndexedItems) break;
             if (drives & (1 << i)) {
                 wchar_t driveLetter = (wchar_t)(L'A' + i);
                 wchar_t driveRoot[] = { driveLetter, L':', L'\\', L'\0' };
@@ -772,6 +789,7 @@ public:
 
         IShellItem* pItem = nullptr;
         while (pEnum->Next(1, &pItem, nullptr) == S_OK && pItem) {
+            if (g_stopIndexing.load()) { pItem->Release(); break; }
             LPWSTR name = nullptr;
             if (SUCCEEDED(pItem->GetDisplayName(SIGDN_NORMALDISPLAY, &name)) && name) {
                 std::wstring sName = CleanAppName(name);
@@ -808,9 +826,22 @@ public:
         pAppsFolder->Release();
     }
 
+    static void StopAsyncIndexing() {
+        g_stopIndexing.store(true);
+        if (g_indexThread.joinable()) {
+            g_indexThread.join();
+        }
+        g_stopIndexing.store(false);
+    }
+
     static void StartAsyncIndexing(HWND notifyWnd) {
-        std::thread([notifyWnd]() {
-            CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        StopAsyncIndexing();
+        g_indexThread = std::thread([notifyWnd]() {
+            HRESULT hrCo = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+            bool needUninit = SUCCEEDED(hrCo);
+            if (FAILED(hrCo)) {
+                Log::HresultError(L"CoInitializeEx(AppIndexer thread)", hrCo);
+            }
 
             std::vector<AppItem> apps;
             std::unordered_set<std::wstring> seenNames;
@@ -822,31 +853,37 @@ public:
                 CoTaskMemFree(commonPath);
             }
 
-            PWSTR userPath = nullptr;
-            if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Programs, 0, nullptr, &userPath)) && userPath) {
-                ScanDirectoryForShortcuts(userPath, apps, seenNames, seenTargets);
-                CoTaskMemFree(userPath);
+            if (!g_stopIndexing.load()) {
+                PWSTR userPath = nullptr;
+                if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Programs, 0, nullptr, &userPath)) && userPath) {
+                    ScanDirectoryForShortcuts(userPath, apps, seenNames, seenTargets);
+                    CoTaskMemFree(userPath);
+                }
             }
 
-            PWSTR desktopPath = nullptr;
-            if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Desktop, 0, nullptr, &desktopPath)) && desktopPath) {
-                ScanDirectoryForShortcuts(desktopPath, apps, seenNames, seenTargets);
-                CoTaskMemFree(desktopPath);
+            if (!g_stopIndexing.load()) {
+                PWSTR desktopPath = nullptr;
+                if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Desktop, 0, nullptr, &desktopPath)) && desktopPath) {
+                    ScanDirectoryForShortcuts(desktopPath, apps, seenNames, seenTargets);
+                    CoTaskMemFree(desktopPath);
+                }
             }
 
-            PWSTR pubDesktopPath = nullptr;
-            if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_PublicDesktop, 0, nullptr, &pubDesktopPath)) && pubDesktopPath) {
-                ScanDirectoryForShortcuts(pubDesktopPath, apps, seenNames, seenTargets);
-                CoTaskMemFree(pubDesktopPath);
+            if (!g_stopIndexing.load()) {
+                PWSTR pubDesktopPath = nullptr;
+                if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_PublicDesktop, 0, nullptr, &pubDesktopPath)) && pubDesktopPath) {
+                    ScanDirectoryForShortcuts(pubDesktopPath, apps, seenNames, seenTargets);
+                    CoTaskMemFree(pubDesktopPath);
+                }
             }
 
-            ScanAppsFolder(apps, seenNames, seenTargets);
+            if (!g_stopIndexing.load()) ScanAppsFolder(apps, seenNames, seenTargets);
 
             std::sort(apps.begin(), apps.end(), [](const AppItem& a, const AppItem& b) {
                 return _wcsicmp(a.name.c_str(), b.name.c_str()) < 0;
             });
 
-            std::vector<AppItem> frequentFolders = ScanFrequentFolders();
+            std::vector<AppItem> frequentFolders = g_stopIndexing.load() ? std::vector<AppItem>{} : ScanFrequentFolders();
 
             auto initialSnapshot = std::make_shared<IndexSnapshot>();
             initialSnapshot->installedApps = apps;
@@ -856,29 +893,29 @@ public:
                 Config::g_indexSnapshot = initialSnapshot;
                 Config::g_isIndexingComplete = false;
             }
-            if (notifyWnd) {
+            if (notifyWnd && !g_stopIndexing.load()) {
                 PostMessageW(notifyWnd, WM_APP_INDEX_READY, 0, 0);
             }
 
             auto fullSnapshot = std::make_shared<IndexSnapshot>();
             fullSnapshot->installedApps = std::move(apps);
             fullSnapshot->frequentFolders = std::move(frequentFolders);
-            ScanAllDrivesAndUserFiles(fullSnapshot->dirPool, fullSnapshot->userFiles);
+            if (!g_stopIndexing.load()) {
+                ScanAllDrivesAndUserFiles(fullSnapshot->dirPool, fullSnapshot->userFiles);
+            }
 
-            {
+            if (!g_stopIndexing.load()) {
                 std::lock_guard<std::mutex> lock(Config::g_indexMutex);
                 Config::g_indexSnapshot = std::move(fullSnapshot);
                 Config::g_isIndexingComplete = true;
             }
 
-            SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
-
-            if (notifyWnd) {
+            if (notifyWnd && !g_stopIndexing.load()) {
                 PostMessageW(notifyWnd, WM_APP_INDEX_READY, 0, 0);
             }
 
-            CoUninitialize();
-        }).detach();
+            if (needUninit) CoUninitialize();
+        });
     }
 
     static std::wstring ConvertKeyboardLayout(const std::wstring& input) {
