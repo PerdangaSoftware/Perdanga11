@@ -583,7 +583,11 @@ public:
                 if (targetIdx >= 0) {
                     g_justLaunchedTime = GetTickCount();
                     g_justLaunchedIndex = targetIdx;
-                    Hooks::DismissNativeShellOverlays();
+                    if (keepOpen) {
+                        g_suppressCloseOnDeactivate = true;
+                        SetTimer(g_hWnd, TIMER_LAUNCH_FLASH, 500, nullptr);
+                        SetTimer(g_hWnd, TIMER_RESET_DEACTIVATE, 600, nullptr);
+                    }
                     if (g_isSearchMode) {
                         AppItem app = GetSearchRowAppItem(targetIdx);
                         MenuInteraction::ExecuteApp(app, false);
@@ -591,9 +595,6 @@ public:
                         MenuInteraction::ExecuteApp(g_displayItems[targetIdx], false);
                     }
                     if (keepOpen) {
-                        g_suppressCloseOnDeactivate = true;
-                        SetTimer(g_hWnd, TIMER_LAUNCH_FLASH, 500, nullptr);
-                        SetTimer(g_hWnd, TIMER_RESET_DEACTIVATE, 600, nullptr);
                         SetWindowPos(g_hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                         SetForegroundWindow(g_hWnd);
                         SetFocus(g_hSearchEdit);

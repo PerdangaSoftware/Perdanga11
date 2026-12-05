@@ -10,6 +10,10 @@
 #include <vector>
 #include <string>
 #include <atomic>
+#include <mutex>
+#include <thread>
+#include <condition_variable>
+#include <deque>
 #include "Config.hpp"
 #include "AppIndexer.hpp"
 #include "Hooks.hpp"
@@ -95,6 +99,168 @@ public:
         }
     }
 
+    struct LaunchJob {
+        std::wstring target;
+        std::wstring arguments;
+        bool asAdmin = false;
+        bool isDirectory = false;
+    };
+
+    static inline std::mutex g_launchMutex;
+    static inline std::condition_variable g_launchCv;
+    static inline std::thread g_launchThread;
+    static inline std::deque<LaunchJob> g_launchQueue;
+    static inline bool g_launchWorkerStarted = false;
+    static inline bool g_launchWorkerStop = false;
+
+    static bool EndsWithExe(const std::wstring& path) {
+        if (path.length() < 4) return false;
+        return _wcsicmp(path.c_str() + path.length() - 4, L".exe") == 0;
+    }
+
+    static std::wstring GetParentDirectory(const std::wstring& path) {
+        size_t pos = path.find_last_of(L"\\/");
+        if (pos == std::wstring::npos) return L"";
+        if (pos == 2 && path.length() >= 3 && path[1] == L':') {
+            return path.substr(0, 3);
+        }
+        return path.substr(0, pos);
+    }
+
+    static bool TryCreateProcessExe(const LaunchJob& job) {
+        if (job.asAdmin || job.isDirectory) return false;
+        if (job.target.rfind(L"shell:", 0) == 0 ||
+            job.target.rfind(L"ms-", 0) == 0 ||
+            job.target.rfind(L"http://", 0) == 0 ||
+            job.target.rfind(L"https://", 0) == 0) {
+            return false;
+        }
+        if (!EndsWithExe(job.target)) return false;
+
+        wchar_t expanded[MAX_PATH] = { 0 };
+        std::wstring exePath = job.target;
+        if (ExpandEnvironmentStringsW(job.target.c_str(), expanded, MAX_PATH)) {
+            exePath = expanded;
+        }
+
+        std::wstring cmdLine = L"\"" + exePath + L"\"";
+        if (!job.arguments.empty()) {
+            cmdLine += L" ";
+            cmdLine += job.arguments;
+        }
+        std::wstring workDir = GetParentDirectory(exePath);
+
+        STARTUPINFOW si = { sizeof(si) };
+        si.dwFlags = STARTF_USESHOWWINDOW;
+        si.wShowWindow = SW_SHOWNORMAL;
+        PROCESS_INFORMATION pi = {};
+
+        std::vector<wchar_t> cmdBuf(cmdLine.begin(), cmdLine.end());
+        cmdBuf.push_back(L'\0');
+
+        if (CreateProcessW(
+                exePath.c_str(),
+                cmdBuf.data(),
+                nullptr,
+                nullptr,
+                FALSE,
+                0,
+                nullptr,
+                workDir.empty() ? nullptr : workDir.c_str(),
+                &si,
+                &pi)) {
+            CloseHandle(pi.hProcess);
+            CloseHandle(pi.hThread);
+            return true;
+        }
+        return false;
+    }
+
+    static void ExecuteLaunchJob(const LaunchJob& job) {
+        if (TryCreateProcessExe(job)) {
+            return;
+        }
+
+        std::wstring workDir;
+        if (!job.isDirectory &&
+            job.target.rfind(L"shell:", 0) != 0 &&
+            job.target.rfind(L"ms-", 0) != 0 &&
+            job.target.rfind(L"http://", 0) != 0 &&
+            job.target.rfind(L"https://", 0) != 0) {
+            workDir = GetParentDirectory(job.target);
+        }
+
+        SHELLEXECUTEINFOW sei = { sizeof(sei) };
+        sei.fMask = SEE_MASK_NOASYNC | (job.asAdmin ? 0 : SEE_MASK_FLAG_NO_UI);
+        sei.lpVerb = job.asAdmin ? L"runas" : L"open";
+        sei.lpFile = job.target.c_str();
+        sei.lpParameters = job.arguments.empty() ? nullptr : job.arguments.c_str();
+        sei.lpDirectory = workDir.empty() ? nullptr : workDir.c_str();
+        sei.nShow = SW_SHOWNORMAL;
+
+        if (!ShellExecuteExW(&sei)) {
+            DWORD err = GetLastError();
+            Log::Debugf(L"Perdanga11: ShellExecuteExW failed for target (err=%lu)\n", err);
+        }
+    }
+
+    static void EnsureLaunchWorker() {
+        std::lock_guard<std::mutex> lock(g_launchMutex);
+        if (g_launchWorkerStarted) return;
+        g_launchWorkerStop = false;
+        g_launchWorkerStarted = true;
+        g_launchThread = std::thread([]() {
+            HRESULT hrCo = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+            bool needUninit = SUCCEEDED(hrCo);
+            for (;;) {
+                LaunchJob job;
+                {
+                    std::unique_lock<std::mutex> lock(g_launchMutex);
+                    g_launchCv.wait(lock, []() { return g_launchWorkerStop || !g_launchQueue.empty(); });
+                    if (g_launchWorkerStop && g_launchQueue.empty()) break;
+                    job = std::move(g_launchQueue.front());
+                    g_launchQueue.pop_front();
+                }
+                ExecuteLaunchJob(job);
+            }
+            if (needUninit) CoUninitialize();
+        });
+    }
+
+    static void StopLaunchWorker() {
+        {
+            std::lock_guard<std::mutex> lock(g_launchMutex);
+            if (!g_launchWorkerStarted) return;
+            g_launchWorkerStop = true;
+        }
+        g_launchCv.notify_all();
+        if (g_launchThread.joinable()) {
+            g_launchThread.join();
+        }
+        std::lock_guard<std::mutex> lock(g_launchMutex);
+        g_launchWorkerStarted = false;
+        g_launchWorkerStop = false;
+        g_launchQueue.clear();
+    }
+
+    static void EnqueueLaunch(LaunchJob job) {
+        EnsureLaunchWorker();
+        {
+            std::lock_guard<std::mutex> lock(g_launchMutex);
+            if (g_launchWorkerStop) return;
+            g_launchQueue.push_back(std::move(job));
+        }
+        g_launchCv.notify_one();
+    }
+
+    static void LaunchShellTarget(const std::wstring& target, const std::wstring& arguments = L"") {
+        if (target.empty()) return;
+        LaunchJob job;
+        job.target = target;
+        job.arguments = arguments;
+        EnqueueLaunch(std::move(job));
+    }
+
     static bool IsAllowedLaunchTarget(const std::wstring& target) {
         if (target.empty()) return false;
         if (target.rfind(L"shell:", 0) == 0) return true;
@@ -106,7 +272,13 @@ public:
     }
 
     static void ExecuteApp(const AppItem& item, bool asAdmin) {
+        struct ModalGuard {
+            ModalGuard() { g_isModalDialogOpen = true; }
+            ~ModalGuard() { g_isModalDialogOpen = false; }
+        };
+
         if (item.target.empty() || !IsAllowedLaunchTarget(item.target)) {
+            ModalGuard mg;
             const wchar_t* msg = Config::IsRussian()
                 ? L"\x041D\x0435\x0432\x043E\x0437\x043C\x043E\x0436\x043D\x043E \x0437\x0430\x043F\x0443\x0441\x0442\x0438\x0442\x044C \x044D\x043B\x0435\x043C\x0435\x043D\x0442: \x043D\x0435\x0434\x043E\x043F\x0443\x0441\x0442\x0438\x043C\x0430\x044F \x0438\x043B\x0438 \x043D\x0435\x0434\x043E\x0441\x0442\x0443\x043F\x043D\x0430\x044F \x0446\x0435\x043B\x044C."
                 : L"Cannot launch item: invalid or unavailable target.";
@@ -116,6 +288,7 @@ public:
 
         if (item.isDirectory) {
             if (!Config::DoesFolderExist(item.target)) {
+                ModalGuard mg;
                 const wchar_t* msg = Config::IsRussian()
                     ? L"\x0412\x044B\x0431\x0440\x0430\x043D\x043D\x0430\x044F \x043F\x0430\x043F\x043A\x0430 \x043D\x0435 \x0441\x0443\x0449\x0435\x0441\x0442\x0432\x0443\x0435\x0442 \x0438\x043B\x0438 \x043D\x0435\x0434\x043E\x0441\x0442\x0443\x043F\x043D\x0430."
                     : L"The selected folder does not exist or is unavailable.";
@@ -126,6 +299,7 @@ public:
 
         const bool isWebTarget = item.target.rfind(L"http://", 0) == 0 || item.target.rfind(L"https://", 0) == 0;
         if (isWebTarget) {
+            ModalGuard mg;
             std::wstring prompt = Config::IsRussian()
                 ? (L"\x041E\x0442\x043A\x0440\x044B\x0442\x044C \x0441\x0441\x044B\x043B\x043A\x0443?\n\n" + item.target)
                 : (L"Open this link?\n\n" + item.target);
@@ -135,6 +309,7 @@ public:
         }
 
         if (asAdmin) {
+            ModalGuard mg;
             const wchar_t* msg = Config::IsRussian()
                 ? L"\x0417\x0430\x043F\x0443\x0441\x0442\x0438\x0442\x044C \x044D\x0442\x043E\x0442 \x044D\x043B\x0435\x043C\x0435\x043D\x0442 \x043E\x0442 \x0438\x043C\x0435\x043D\x0438 \x0430\x0434\x043C\x0438\x043D\x0438\x0441\x0442\x0440\x0430\x0442\x043E\x0440\x0430?"
                 : L"Run this item as administrator?";
@@ -148,10 +323,12 @@ public:
             Log::Debug(dbg.c_str());
         }
         Hooks::DismissNativeShellOverlays();
-        HINSTANCE hRes = ShellExecuteW(nullptr, asAdmin ? L"runas" : L"open", item.target.c_str(), item.arguments.c_str(), nullptr, SW_SHOWNORMAL);
-        if ((INT_PTR)hRes <= 32) {
-            Log::Debugf(L"Perdanga11: ShellExecuteW failed for ExecuteApp (code=%Id)\n", (INT_PTR)hRes);
-        }
+        LaunchJob job;
+        job.target = item.target;
+        job.arguments = item.arguments;
+        job.asAdmin = asAdmin;
+        job.isDirectory = item.isDirectory;
+        EnqueueLaunch(std::move(job));
     }
 
     static void CopyToClipboard(HWND hWnd, const std::wstring& text) {

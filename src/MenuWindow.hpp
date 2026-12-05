@@ -482,12 +482,12 @@ public:
                 int maxIdx = g_isSearchMode ? (int)g_searchResults.size() : (int)g_displayItems.size();
                 if (idx >= 0 && idx < maxIdx) {
                     AppItem targetApp = g_isSearchMode ? GetSearchRowAppItem(idx) : g_displayItems[idx];
-                    MenuInteraction::ExecuteApp(targetApp, false);
                     g_suppressCloseOnDeactivate = true;
                     g_justLaunchedIndex = idx;
                     g_justLaunchedTime = GetTickCount();
                     SetTimer(hwnd, TIMER_LAUNCH_FLASH, 500, nullptr);
                     SetTimer(hwnd, TIMER_RESET_DEACTIVATE, 600, nullptr);
+                    MenuInteraction::ExecuteApp(targetApp, false);
                     SetWindowPos(g_hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                     SetForegroundWindow(g_hWnd);
                     SetFocus(g_hWnd);
@@ -734,10 +734,12 @@ public:
                 bool isShiftHeld = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
 
                 if (PtInRect(&g_settingsButtonRect, pt)) {
-                    if ((INT_PTR)ShellExecuteW(nullptr, L"open", L"ms-settings:", nullptr, nullptr, SW_SHOWNORMAL) <= 32) Log::Debug(L"Perdanga11: ShellExecuteW failed for settings\n");
                     if (isShiftHeld) {
                         g_suppressCloseOnDeactivate = true;
                         SetTimer(hwnd, TIMER_RESET_DEACTIVATE, 600, nullptr);
+                    }
+                    MenuInteraction::LaunchShellTarget(L"ms-settings:");
+                    if (isShiftHeld) {
                         SetWindowPos(g_hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                         SetForegroundWindow(g_hWnd);
                     } else {
@@ -747,10 +749,12 @@ public:
                 }
 
                 if (PtInRect(&g_explorerButtonRect, pt)) {
-                    if ((INT_PTR)ShellExecuteW(nullptr, L"open", L"explorer.exe", nullptr, nullptr, SW_SHOWNORMAL) <= 32) Log::Debug(L"Perdanga11: ShellExecuteW failed for explorer\n");
                     if (isShiftHeld) {
                         g_suppressCloseOnDeactivate = true;
                         SetTimer(hwnd, TIMER_RESET_DEACTIVATE, 600, nullptr);
+                    }
+                    MenuInteraction::LaunchShellTarget(L"explorer.exe");
+                    if (isShiftHeld) {
                         SetWindowPos(g_hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                         SetForegroundWindow(g_hWnd);
                     } else {
@@ -760,10 +764,12 @@ public:
                 }
 
                 if (PtInRect(&g_downloadsButtonRect, pt)) {
-                    if ((INT_PTR)ShellExecuteW(nullptr, L"open", L"shell:Downloads", nullptr, nullptr, SW_SHOWNORMAL) <= 32) Log::Debug(L"Perdanga11: ShellExecuteW failed for downloads\n");
                     if (isShiftHeld) {
                         g_suppressCloseOnDeactivate = true;
                         SetTimer(hwnd, TIMER_RESET_DEACTIVATE, 600, nullptr);
+                    }
+                    MenuInteraction::LaunchShellTarget(L"shell:Downloads");
+                    if (isShiftHeld) {
                         SetWindowPos(g_hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                         SetForegroundWindow(g_hWnd);
                     } else {
@@ -776,13 +782,14 @@ public:
                 if (g_hoveredIndex >= 0 && g_hoveredIndex < maxIdx) {
                     g_justLaunchedTime = GetTickCount();
                     g_justLaunchedIndex = g_hoveredIndex;
-                    Hooks::DismissNativeShellOverlays();
-                    AppItem app = g_isSearchMode ? GetSearchRowAppItem(g_hoveredIndex) : g_displayItems[g_hoveredIndex];
-                    MenuInteraction::ExecuteApp(app, false);
                     if (isShiftHeld) {
                         g_suppressCloseOnDeactivate = true;
                         SetTimer(hwnd, TIMER_LAUNCH_FLASH, 500, nullptr);
                         SetTimer(hwnd, TIMER_RESET_DEACTIVATE, 600, nullptr);
+                    }
+                    AppItem app = g_isSearchMode ? GetSearchRowAppItem(g_hoveredIndex) : g_displayItems[g_hoveredIndex];
+                    MenuInteraction::ExecuteApp(app, false);
+                    if (isShiftHeld) {
                         SetWindowPos(g_hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                         SetForegroundWindow(g_hWnd);
                         SetFocus(g_hWnd);
@@ -928,6 +935,7 @@ public:
                 KillTimer(hwnd, TIMER_RESET_DEACTIVATE);
                 KillTimer(hwnd, TIMER_BLOCK_START);
                 StopSearchWorker();
+                MenuInteraction::StopLaunchWorker();
                 Config::StopAsyncIndexing();
                 if (g_hSearchEdit) {
                     RemoveWindowSubclass(g_hSearchEdit, SearchEditSubclass, 0);

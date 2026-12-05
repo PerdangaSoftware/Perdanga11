@@ -53,14 +53,21 @@ public:
     }
 
     static HICON GetDefaultFolderIcon() {
-        std::lock_guard<std::mutex> lock(s_cacheMutex);
-        if (!s_defaultFolderIcon) {
-            SHFILEINFOW sfi = { 0 };
-            if (SHGetFileInfoW(L"folder", FILE_ATTRIBUTE_DIRECTORY, &sfi, sizeof(sfi), SHGFI_ICON | SHGFI_LARGEICON | SHGFI_USEFILEATTRIBUTES)) {
-                s_defaultFolderIcon = sfi.hIcon;
-            }
+        {
+            std::lock_guard<std::mutex> lock(s_cacheMutex);
+            if (s_defaultFolderIcon) return s_defaultFolderIcon;
         }
-        return s_defaultFolderIcon;
+        SHFILEINFOW sfi = { 0 };
+        if (SHGetFileInfoW(L"folder", FILE_ATTRIBUTE_DIRECTORY, &sfi, sizeof(sfi), SHGFI_ICON | SHGFI_LARGEICON | SHGFI_USEFILEATTRIBUTES) && sfi.hIcon) {
+            std::lock_guard<std::mutex> lock(s_cacheMutex);
+            if (!s_defaultFolderIcon) {
+                s_defaultFolderIcon = sfi.hIcon;
+            } else {
+                DestroyIcon(sfi.hIcon);
+            }
+            return s_defaultFolderIcon;
+        }
+        return nullptr;
     }
 
     static HICON GetDriveIcon(const std::wstring& path) {
@@ -76,6 +83,11 @@ public:
         SHFILEINFOW sfi = { 0 };
         if (SHGetFileInfoW(path.c_str(), 0, &sfi, sizeof(sfi), SHGFI_ICON | SHGFI_LARGEICON) && sfi.hIcon) {
             std::lock_guard<std::mutex> lock(s_cacheMutex);
+            auto it = s_fileIconCache.find(norm);
+            if (it != s_fileIconCache.end() && it->second) {
+                DestroyIcon(sfi.hIcon);
+                return it->second;
+            }
             s_fileIconCache[norm] = sfi.hIcon;
             return sfi.hIcon;
         }
@@ -94,14 +106,22 @@ public:
     static HICON GetExtensionIcon(const std::wstring& lowerExt) {
         if (lowerExt.empty()) return GetDefaultFileIcon();
 
-        std::lock_guard<std::mutex> lock(s_cacheMutex);
-        auto it = s_extCache.find(lowerExt);
-        if (it != s_extCache.end() && it->second) {
-            return it->second;
+        {
+            std::lock_guard<std::mutex> lock(s_cacheMutex);
+            auto it = s_extCache.find(lowerExt);
+            if (it != s_extCache.end() && it->second) {
+                return it->second;
+            }
         }
 
         SHFILEINFOW sfi = { 0 };
         if (SHGetFileInfoW(lowerExt.c_str(), FILE_ATTRIBUTE_NORMAL, &sfi, sizeof(sfi), SHGFI_ICON | SHGFI_LARGEICON | SHGFI_USEFILEATTRIBUTES) && sfi.hIcon) {
+            std::lock_guard<std::mutex> lock(s_cacheMutex);
+            auto it = s_extCache.find(lowerExt);
+            if (it != s_extCache.end() && it->second) {
+                DestroyIcon(sfi.hIcon);
+                return it->second;
+            }
             s_extCache[lowerExt] = sfi.hIcon;
             return sfi.hIcon;
         }
