@@ -5,17 +5,11 @@
 #include <shellapi.h>
 #include <uiautomation.h>
 #include <string>
-#include <mutex>
-#include <atomic>
-#include <thread>
-#include <condition_variable>
 #include "Config.hpp"
-#include "Log.hpp"
 
 #define WM_APP_TOGGLE_MENU         (WM_USER + 2)
 #define WM_APP_CLOSE_MENU          (WM_USER + 3)
 #define WM_APP_NATIVE_START_OPENED (WM_USER + 6)
-#define WM_APP_HOOK_SET_WINKEY     (WM_USER + 20)
 
 class Hooks {
 public:
@@ -25,66 +19,9 @@ public:
     static inline HWINEVENTHOOK g_hWinEventShowHook = nullptr;
     static inline std::wstring g_lastSearchItemName = L"";
     static inline DWORD g_lastSearchItemTick = 0;
-    static inline std::mutex g_searchItemMutex;
-    static inline std::atomic<bool> g_searchLookupInProgress{ false };
-    enum class LookupJobKind : uint8_t { None = 0, StoreName = 1, PinOrUnpin = 2 };
-    struct LookupJob {
-        LookupJobKind kind = LookupJobKind::None;
-        HWND hTop = nullptr;
-        POINT pt = { 0, 0 };
-        std::wstring target;
-    };
-    static inline std::mutex g_lookupMutex;
-    static inline std::condition_variable g_lookupCv;
-    static inline std::thread g_lookupThread;
-    static inline bool g_lookupWorkerStarted = false;
-    static inline bool g_lookupWorkerStop = false;
-    static inline bool g_lookupHasJob = false;
-    static inline LookupJob g_lookupJob;
-
-    static void StartLookupWorker() {
-        std::lock_guard<std::mutex> lock(g_lookupMutex);
-        if (g_lookupWorkerStarted) return;
-        g_lookupWorkerStop = false;
-        g_lookupHasJob = false;
-        g_lookupWorkerStarted = true;
-        g_lookupThread = std::thread(LookupWorkerProc, nullptr);
-    }
-
-    static void StopLookupWorker() {
-        {
-            std::lock_guard<std::mutex> lock(g_lookupMutex);
-            if (!g_lookupWorkerStarted) return;
-            g_lookupWorkerStop = true;
-            g_lookupHasJob = false;
-        }
-        g_lookupCv.notify_all();
-        if (g_lookupThread.joinable()) {
-            g_lookupThread.join();
-        }
-        std::lock_guard<std::mutex> lock(g_lookupMutex);
-        g_lookupWorkerStarted = false;
-        g_lookupWorkerStop = false;
-        g_lookupJob = {};
-    }
-
-    static void EnqueueLookup(LookupJob job) {
-        {
-            std::lock_guard<std::mutex> lock(g_lookupMutex);
-            if (!g_lookupWorkerStarted || g_lookupWorkerStop) {
-                g_searchLookupInProgress.store(false);
-                return;
-            }
-            g_lookupJob = std::move(job);
-            g_lookupHasJob = true;
-        }
-        g_lookupCv.notify_one();
-    }
-
-    static DWORD WINAPI LookupWorkerProc(LPVOID);
     static inline IUIAutomation* g_pUIAutomation = nullptr;
     static inline HANDLE g_hStartWatcherThread = nullptr;
-    static inline std::atomic<bool> g_startWatcherRunning{ false };
+    static inline bool g_startWatcherRunning = false;
     static inline HWND g_hTargetWnd = nullptr;
     static inline RECT g_startButtonRect = { 0, 0, 0, 0 };
     static inline RECT g_searchButtonRect = { 0, 0, 0, 0 };
@@ -94,7 +31,6 @@ public:
     static inline DWORD g_taskbarAlignment = 1;
     static inline bool g_winKeyDown = false;
     static inline bool g_winCombinationPressed = false;
-    static inline DWORD g_winKeyDownTick = 0;
     static inline bool g_mouseClickIntercepted = false;
 
     static inline HKEY g_hKeyAdvanced = nullptr;
@@ -191,25 +127,17 @@ public:
         return TRUE;
     }
 
-    static void SendSingleKey(WORD vk, bool keyUp) {
-        INPUT in = {};
-        in.type = INPUT_KEYBOARD;
-        in.ki.wVk = vk;
-        in.ki.dwFlags = keyUp ? KEYEVENTF_KEYUP : 0;
-        SendInput(1, &in, sizeof(INPUT));
-    }
-
     static void DismissNativeShellOverlays() {
         HWND hFore = GetForegroundWindow();
         if (hFore) {
             if (IsNativeStartWindow(hFore)) {
                 ShowWindow(hFore, SW_HIDE);
                 SetWindowPos(hFore, nullptr, -32000, -32000, 0, 0, SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER);
-                SendSingleKey(VK_ESCAPE, false);
-                SendSingleKey(VK_ESCAPE, true);
+                keybd_event(VK_ESCAPE, 0, 0, 0);
+                keybd_event(VK_ESCAPE, 0, KEYEVENTF_KEYUP, 0);
             } else if (IsNativeSearchWindow(hFore)) {
-                SendSingleKey(VK_ESCAPE, false);
-                SendSingleKey(VK_ESCAPE, true);
+                keybd_event(VK_ESCAPE, 0, 0, 0);
+                keybd_event(VK_ESCAPE, 0, KEYEVENTF_KEYUP, 0);
             }
         }
 
@@ -287,9 +215,7 @@ public:
         bool startButtonResolved = false;
         IUIAutomation* pAutomation = nullptr;
         HRESULT hr = CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_IUIAutomation, (void**)&pAutomation);
-        if (FAILED(hr) || !pAutomation) {
-            Log::HresultError(L"CoCreateInstance(CUIAutomation, UpdateStartButtonRect)", hr);
-        } else {
+        if (SUCCEEDED(hr) && pAutomation) {
             IUIAutomationElement* pTaskbarElem = nullptr;
             if (SUCCEEDED(pAutomation->ElementFromHandle(hTaskbar, &pTaskbarElem)) && pTaskbarElem) {
                 VARIANT var;
@@ -422,13 +348,6 @@ public:
                 return CallNextHookEx(g_hKeyboardHook, nCode, wParam, lParam);
             }
 
-            // Failsafe: reset stuck lone Win-key state after timeout.
-            if (g_winKeyDown && !g_winCombinationPressed && (GetTickCount() - g_winKeyDownTick > 5000)) {
-                g_winKeyDown = false;
-                g_winCombinationPressed = false;
-                g_winKeyDownTick = 0;
-            }
-
             if (pKey->vkCode == VK_ESCAPE && (GetAsyncKeyState(VK_CONTROL) & 0x8000)) {
                 if (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) {
                     PostMessageW(g_hTargetWnd, WM_APP_TOGGLE_MENU, 0, 0);
@@ -440,15 +359,14 @@ public:
                 if (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) {
                     g_winKeyDown = true;
                     g_winCombinationPressed = false;
-                    g_winKeyDownTick = GetTickCount();
                     return 1;
                 } else if (wParam == WM_KEYUP || wParam == WM_SYSKEYUP) {
                     if (g_winKeyDown && !g_winCombinationPressed) {
-                        SendSingleKey(0xE8, false);
-                        SendSingleKey(0xE8, true);
+                        keybd_event(0xE8, 0, 0, 0);
+                        keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
                         PostMessageW(g_hTargetWnd, WM_APP_TOGGLE_MENU, 0, 0);
                     } else if (g_winCombinationPressed) {
-                        SendSingleKey((WORD)pKey->vkCode, true);
+                        keybd_event((BYTE)pKey->vkCode, 0, KEYEVENTF_KEYUP, 0);
                     }
                     g_winKeyDown = false;
                     g_winCombinationPressed = false;
@@ -457,7 +375,7 @@ public:
             } else if (g_winKeyDown) {
                 if (!g_winCombinationPressed) {
                     g_winCombinationPressed = true;
-                    SendSingleKey(VK_LWIN, false);
+                    keybd_event(VK_LWIN, 0, 0, 0);
                 }
             }
         }
@@ -631,26 +549,11 @@ public:
             SetThreadDesktop(hDefaultDesk);
             CloseDesktop(hDefaultDesk);
         }
-        HRESULT hrCo = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-        bool needUninit = SUCCEEDED(hrCo);
-        if (FAILED(hrCo)) {
-            Log::HresultError(L"CoInitializeEx(HookThreadProc)", hrCo);
-        }
-        HRESULT hrUia = CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_IUIAutomation, (void**)&g_pUIAutomation);
-        if (FAILED(hrUia) || !g_pUIAutomation) {
-            Log::HresultError(L"CoCreateInstance(CUIAutomation, HookThreadProc)", hrUia);
-        }
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_IUIAutomation, (void**)&g_pUIAutomation);
 
-        if (Config::IsInterceptWinKeyEnabled()) {
-            g_hKeyboardHook = SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelKeyboardProc, g_hInst, 0);
-            if (!g_hKeyboardHook) {
-                Log::Win32Error(L"SetWindowsHookExW(WH_KEYBOARD_LL)");
-            }
-        }
+        g_hKeyboardHook = SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelKeyboardProc, g_hInst, 0);
         g_hMouseHook = SetWindowsHookExW(WH_MOUSE_LL, LowLevelMouseProc, g_hInst, 0);
-        if (!g_hMouseHook) {
-            Log::Win32Error(L"SetWindowsHookExW(WH_MOUSE_LL)");
-        }
 
         HANDLE hWaitEvents[1] = { g_hRegChangeEvent };
         DWORD dwCount = g_hRegChangeEvent ? 1 : 0;
@@ -671,21 +574,6 @@ public:
                         bRunning = false;
                         break;
                     }
-                    if (msg.message == WM_APP_HOOK_SET_WINKEY) {
-                        bool enable = msg.wParam != 0;
-                        if (enable && !g_hKeyboardHook) {
-                            g_hKeyboardHook = SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelKeyboardProc, g_hInst, 0);
-                            if (!g_hKeyboardHook) {
-                                Log::Win32Error(L"SetWindowsHookExW(WH_KEYBOARD_LL)");
-                            }
-                        } else if (!enable && g_hKeyboardHook) {
-                            UnhookWindowsHookEx(g_hKeyboardHook);
-                            g_hKeyboardHook = nullptr;
-                            g_winKeyDown = false;
-                            g_winCombinationPressed = false;
-                        }
-                        continue;
-                    }
                     TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
@@ -699,27 +587,15 @@ public:
             g_pUIAutomation = nullptr;
         }
 
-        if (needUninit) CoUninitialize();
+        CoUninitialize();
         return 0;
     }
 
-    static void SetWinKeyInterceptionEnabled(bool enable) {
-        if (g_hookThreadId) {
-            PostThreadMessageW(g_hookThreadId, WM_APP_HOOK_SET_WINKEY, enable ? 1 : 0, 0);
-        }
-    }
-
     static void Install(HWND targetWnd, HINSTANCE hInst) {
-        if (g_hHookThread || g_hStartWatcherThread) return;
-        g_hTargetWnd = targetWnd;
-        g_hInst = hInst;
-        StartLookupWorker();
         g_startWatcherRunning = true;
         g_hStartWatcherThread = CreateThread(nullptr, 0, StartMenuWatcherThreadProc, nullptr, 0, nullptr);
-        if (!g_hStartWatcherThread) {
-            g_startWatcherRunning = false;
-            Log::Win32Error(L"CreateThread(StartMenuWatcherThreadProc)");
-        }
+        g_hTargetWnd = targetWnd;
+        g_hInst = hInst;
 
         RegOpenKeyExW(HKEY_CURRENT_USER,
             L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
@@ -733,25 +609,16 @@ public:
         UpdateStartButtonRect(true);
 
         g_hHookThread = CreateThread(nullptr, 0, HookThreadProc, nullptr, 0, &g_hookThreadId);
-        if (!g_hHookThread) {
-            Log::Win32Error(L"CreateThread(HookThreadProc)");
-        }
 
         g_hWinEventHook = SetWinEventHook(
             EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND,
             nullptr, WinEventProc, 0, 0,
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-        if (!g_hWinEventHook) {
-            Log::Win32Error(L"SetWinEventHook(EVENT_SYSTEM_FOREGROUND)");
-        }
 
         g_hWinEventShowHook = SetWinEventHook(
             EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW,
             nullptr, WinEventProc, 0, 0,
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-        if (!g_hWinEventShowHook) {
-            Log::Win32Error(L"SetWinEventHook(EVENT_OBJECT_SHOW)");
-        }
     }
 
     static void Uninstall() {
@@ -772,7 +639,6 @@ public:
             g_hHookThread = nullptr;
         }
         g_hookThreadId = 0;
-        StopLookupWorker();
 
         if (g_hKeyAdvanced) {
             RegCloseKey(g_hKeyAdvanced);
