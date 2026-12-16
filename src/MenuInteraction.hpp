@@ -7,6 +7,7 @@
 #include <shlobj.h>
 #include <powrprof.h>
 #include <dwmapi.h>
+#include <uxtheme.h>
 #include <vector>
 #include <string>
 #include <atomic>
@@ -33,6 +34,10 @@
 #define ID_LANG_AUTO 6601
 #define ID_LANG_EN   6602
 #define ID_LANG_RU   6603
+
+#define ID_FOOTER_ADD          6700
+#define ID_FOOTER_REMOVE       6701
+#define ID_FOOTER_TOGGLE_BASE  6710
 
 class MenuInteraction {
 public:
@@ -275,6 +280,45 @@ public:
         job.arguments = item.arguments;
         job.asAdmin = asAdmin;
         job.isDirectory = item.isDirectory;
+        EnqueueLaunch(std::move(job));
+    }
+
+    static void ExecuteFooterButton(const Config::FooterButton& button) {
+        if (button.command.empty()) return;
+
+        std::wstring cmd = button.command;
+        size_t first = cmd.find_first_not_of(L" \t");
+        if (first == std::wstring::npos) return;
+        cmd = cmd.substr(first);
+
+        std::wstring file;
+        std::wstring args;
+        if (cmd[0] == L'"') {
+            size_t endQuote = cmd.find(L'"', 1);
+            if (endQuote != std::wstring::npos) {
+                file = cmd.substr(1, endQuote - 1);
+                args = cmd.substr(endQuote + 1);
+            } else {
+                file = cmd.substr(1);
+            }
+        } else {
+            size_t space = cmd.find_first_of(L" \t");
+            if (space == std::wstring::npos) {
+                file = cmd;
+            } else {
+                file = cmd.substr(0, space);
+                args = cmd.substr(space + 1);
+            }
+        }
+
+        size_t argStart = args.find_first_not_of(L" \t");
+        args = (argStart == std::wstring::npos) ? L"" : args.substr(argStart);
+
+        Hooks::DismissNativeShellOverlays();
+        LaunchJob job;
+        job.target = file;
+        job.arguments = args;
+        job.asAdmin = button.isAdmin;
         EnqueueLaunch(std::move(job));
     }
 
@@ -691,5 +735,302 @@ public:
 
         g_isModalDialogOpen = false;
         return cmd;
+    }
+
+    static int ShowFooterContextMenu(HWND hWnd, POINT pt, int buttonIndex) {
+        g_isModalDialogOpen = true;
+        ApplyMenuTheme();
+
+        HMENU hMenu = CreatePopupMenu();
+
+        if (buttonIndex >= 0 && buttonIndex < (int)Config::g_footerButtons.size()) {
+            const auto& btn = Config::g_footerButtons[buttonIndex];
+            std::wstring label = Config::GetFooterButtonLabel(btn);
+            if (!btn.builtin) {
+                std::wstring removeText = Config::IsRussian()
+                    ? (L"\x0423\x0434\x0430\x043B\x0438\x0442\x044C \x00AB" + label + L"\x00BB")
+                    : (L"Remove \"" + label + L"\"");
+                AppendMenuW(hMenu, MF_STRING, ID_FOOTER_REMOVE, removeText.c_str());
+                AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+            }
+        }
+
+        const wchar_t* addText = Config::IsRussian() ? L"+ \x0414\x043E\x0431\x0430\x0432\x0438\x0442\x044C \x043A\x043D\x043E\x043F\x043A\x0443..." : L"+ Add Button...";
+        AppendMenuW(hMenu, MF_STRING, ID_FOOTER_ADD, addText);
+        AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+
+        for (size_t i = 0; i < Config::g_footerButtons.size(); ++i) {
+            const auto& btn = Config::g_footerButtons[i];
+            std::wstring label = Config::GetFooterButtonLabel(btn);
+            std::wstring itemText = Config::IsRussian()
+                ? (L"\x041F\x043E\x043A\x0430\x0437\x044B\x0432\x0430\x0442\x044C: " + label)
+                : (L"Show: " + label);
+            UINT flags = MF_STRING;
+            if (btn.visible) flags |= MF_CHECKED;
+            AppendMenuW(hMenu, flags, ID_FOOTER_TOGGLE_BASE + (UINT)i, itemText.c_str());
+        }
+
+        int cmd = TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, hWnd, nullptr);
+        DestroyMenu(hMenu);
+
+        g_isModalDialogOpen = false;
+        return cmd;
+    }
+
+    static bool PromptFooterButtonDialog(HWND hParent, const wchar_t* title,
+                                         std::wstring& inOutLabel, std::wstring& inOutCommand,
+                                         bool& inOutAdmin, bool& inOutAccent) {
+        g_isModalDialogOpen = true;
+
+        struct DlgState {
+            std::wstring label;
+            std::wstring command;
+            bool admin = false;
+            bool accent = false;
+            bool accepted = false;
+            HWND hEditLabel = nullptr;
+            HWND hEditCommand = nullptr;
+            HWND hCheckAdmin = nullptr;
+            HWND hCheckAccent = nullptr;
+            HBRUSH hbrBg = nullptr;
+            HBRUSH hbrEdit = nullptr;
+            COLORREF clrBg = 0;
+            COLORREF clrText = 0;
+            COLORREF clrEdit = 0;
+            COLORREF clrBorder = 0;
+            HFONT hFontMain = nullptr;
+            HFONT hFontBold = nullptr;
+        };
+
+        DlgState state;
+        state.label = inOutLabel;
+        state.command = inOutCommand;
+        state.admin = inOutAdmin;
+        state.accent = inOutAccent;
+
+        bool isDark = Config::IsDarkMode();
+        state.clrBg = isDark ? RGB(32, 32, 32) : RGB(243, 243, 246);
+        state.clrText = isDark ? RGB(255, 255, 255) : RGB(25, 25, 25);
+        state.clrEdit = isDark ? RGB(42, 42, 42) : RGB(255, 255, 255);
+        state.clrBorder = isDark ? RGB(60, 60, 60) : RGB(200, 200, 200);
+
+        state.hbrBg = CreateSolidBrush(state.clrBg);
+        state.hbrEdit = CreateSolidBrush(state.clrEdit);
+
+        state.hFontMain = CreateFontW(16, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+            DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI Variable Text");
+
+        state.hFontBold = CreateFontW(16, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+            DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI Variable Text");
+
+        static bool s_classRegistered = false;
+        if (!s_classRegistered) {
+            WNDCLASSEXW wc = { sizeof(WNDCLASSEXW) };
+            wc.lpfnWndProc = [](HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) -> LRESULT {
+                DlgState* pState = (DlgState*)GetWindowLongPtrW(hWnd, GWLP_USERDATA);
+                switch (msg) {
+                    case WM_CREATE: {
+                        CREATESTRUCTW* cs = (CREATESTRUCTW*)lParam;
+                        pState = (DlgState*)cs->lpCreateParams;
+                        SetWindowLongPtrW(hWnd, GWLP_USERDATA, (LONG_PTR)pState);
+
+                        const wchar_t* lblLabel = Config::IsRussian() ? L"\x041D\x0430\x0437\x0432\x0430\x043D\x0438\x0435 \x043A\x043D\x043E\x043F\x043A\x0438:" : L"Button label:";
+                        HWND hLbl1 = CreateWindowExW(0, L"STATIC", lblLabel, WS_CHILD | WS_VISIBLE, 24, 16, 360, 20, hWnd, nullptr, nullptr, nullptr);
+                        SendMessageW(hLbl1, WM_SETFONT, (WPARAM)pState->hFontBold, TRUE);
+
+                        pState->hEditLabel = CreateWindowExW(0, L"EDIT", pState->label.c_str(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 24, 40, 372, 28, hWnd, (HMENU)101, nullptr, nullptr);
+                        SendMessageW(pState->hEditLabel, WM_SETFONT, (WPARAM)pState->hFontMain, TRUE);
+                        SendMessageW(pState->hEditLabel, EM_SETSEL, 0, -1);
+
+                        const wchar_t* lblCommand = Config::IsRussian() ? L"\x041A\x043E\x043C\x0430\x043D\x0434\x0430 \x0438\x043B\x0438 \x043F\x0443\x0442\x044C:" : L"Command or path:";
+                        HWND hLbl2 = CreateWindowExW(0, L"STATIC", lblCommand, WS_CHILD | WS_VISIBLE, 24, 78, 360, 20, hWnd, nullptr, nullptr, nullptr);
+                        SendMessageW(hLbl2, WM_SETFONT, (WPARAM)pState->hFontBold, TRUE);
+
+                        pState->hEditCommand = CreateWindowExW(0, L"EDIT", pState->command.c_str(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 24, 102, 372, 28, hWnd, (HMENU)102, nullptr, nullptr);
+                        SendMessageW(pState->hEditCommand, WM_SETFONT, (WPARAM)pState->hFontMain, TRUE);
+
+                        const wchar_t* adminText = Config::IsRussian() ? L"\x0417\x0430\x043F\x0443\x0441\x043A \x043E\x0442 \x0438\x043C\x0435\x043D\x0438 \x0430\x0434\x043C\x0438\x043D\x0438\x0441\x0442\x0440\x0430\x0442\x043E\x0440\x0430" : L"Run as administrator";
+                        pState->hCheckAdmin = CreateWindowExW(0, L"BUTTON", adminText, WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX, 24, 140, 372, 24, hWnd, (HMENU)103, nullptr, nullptr);
+                        SendMessageW(pState->hCheckAdmin, WM_SETFONT, (WPARAM)pState->hFontMain, TRUE);
+                        SetWindowTheme(pState->hCheckAdmin, L"", L"");
+                        SendMessageW(pState->hCheckAdmin, BM_SETCHECK, pState->admin ? BST_CHECKED : BST_UNCHECKED, 0);
+
+                        const wchar_t* accentText = Config::IsRussian() ? L"\x0412\x044B\x0434\x0435\x043B\x0438\x0442\x044C \x0446\x0432\x0435\x0442\x043E\x043C" : L"Accent highlight";
+                        pState->hCheckAccent = CreateWindowExW(0, L"BUTTON", accentText, WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX, 24, 168, 372, 24, hWnd, (HMENU)104, nullptr, nullptr);
+                        SendMessageW(pState->hCheckAccent, WM_SETFONT, (WPARAM)pState->hFontMain, TRUE);
+                        SetWindowTheme(pState->hCheckAccent, L"", L"");
+                        SendMessageW(pState->hCheckAccent, BM_SETCHECK, pState->accent ? BST_CHECKED : BST_UNCHECKED, 0);
+
+                        const wchar_t* saveText = Config::IsRussian() ? L"\x0421\x043E\x0445\x0440\x0430\x043D\x0438\x0442\x044C" : L"Save";
+                        const wchar_t* cancelText = Config::IsRussian() ? L"\x041E\x0442\x043C\x0435\x043D\x0430" : L"Cancel";
+
+                        CreateWindowExW(0, L"BUTTON", saveText, WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 212, 208, 88, 30, hWnd, (HMENU)IDOK, nullptr, nullptr);
+                        CreateWindowExW(0, L"BUTTON", cancelText, WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 308, 208, 88, 30, hWnd, (HMENU)IDCANCEL, nullptr, nullptr);
+
+                        SetFocus(pState->hEditLabel);
+                        return 0;
+                    }
+                    case WM_ERASEBKGND: {
+                        HDC hdc = (HDC)wParam;
+                        RECT rc;
+                        GetClientRect(hWnd, &rc);
+                        FillRect(hdc, &rc, pState->hbrBg);
+                        return 1;
+                    }
+                    case WM_CTLCOLORSTATIC:
+                    case WM_CTLCOLORBTN: {
+                        HDC hdc = (HDC)wParam;
+                        SetTextColor(hdc, pState->clrText);
+                        SetBkColor(hdc, pState->clrBg);
+                        return (LRESULT)pState->hbrBg;
+                    }
+                    case WM_CTLCOLOREDIT: {
+                        HDC hdc = (HDC)wParam;
+                        SetTextColor(hdc, pState->clrText);
+                        SetBkColor(hdc, pState->clrEdit);
+                        return (LRESULT)pState->hbrEdit;
+                    }
+                    case WM_DRAWITEM: {
+                        DRAWITEMSTRUCT* dis = (DRAWITEMSTRUCT*)lParam;
+                        HDC hdc = dis->hDC;
+                        RECT rc = dis->rcItem;
+
+                        if (dis->CtlID == IDOK) {
+                            bool isDown = (dis->itemState & ODS_SELECTED);
+                            HBRUSH hBr = CreateSolidBrush(isDown ? RGB(0, 90, 170) : RGB(0, 103, 192));
+                            HPEN hPen = CreatePen(PS_SOLID, 1, RGB(0, 120, 215));
+                            HGDIOBJ oldBr = SelectObject(hdc, hBr);
+                            HGDIOBJ oldPen = SelectObject(hdc, hPen);
+                            RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, 8, 8);
+                            SelectObject(hdc, oldBr);
+                            SelectObject(hdc, oldPen);
+                            DeleteObject(hBr);
+                            DeleteObject(hPen);
+
+                            SetTextColor(hdc, RGB(255, 255, 255));
+                            SetBkMode(hdc, TRANSPARENT);
+                            SelectObject(hdc, pState->hFontBold);
+                            const wchar_t* str = Config::IsRussian() ? L"\x0421\x043E\x0445\x0440\x0430\x043D\x0438\x0442\x044C" : L"Save";
+                            DrawTextW(hdc, str, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                            return TRUE;
+                        }
+
+                        if (dis->CtlID == IDCANCEL) {
+                            bool isDown = (dis->itemState & ODS_SELECTED);
+                            HBRUSH hBr = CreateSolidBrush(isDown ? RGB(60, 60, 60) : (Config::IsDarkMode() ? RGB(45, 45, 45) : RGB(225, 225, 225)));
+                            HPEN hPen = CreatePen(PS_SOLID, 1, pState->clrBorder);
+                            HGDIOBJ oldBr = SelectObject(hdc, hBr);
+                            HGDIOBJ oldPen = SelectObject(hdc, hPen);
+                            RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, 8, 8);
+                            SelectObject(hdc, oldBr);
+                            SelectObject(hdc, oldPen);
+                            DeleteObject(hBr);
+                            DeleteObject(hPen);
+
+                            SetTextColor(hdc, pState->clrText);
+                            SetBkMode(hdc, TRANSPARENT);
+                            SelectObject(hdc, pState->hFontMain);
+                            const wchar_t* str = Config::IsRussian() ? L"\x041E\x0442\x043C\x0435\x043D\x0430" : L"Cancel";
+                            DrawTextW(hdc, str, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                            return TRUE;
+                        }
+
+                        return FALSE;
+                    }
+                    case WM_COMMAND: {
+                        int id = LOWORD(wParam);
+                        if (id == IDOK) {
+                            wchar_t labelBuf[256] = { 0 };
+                            wchar_t cmdBuf[1024] = { 0 };
+                            GetWindowTextW(pState->hEditLabel, labelBuf, 256);
+                            GetWindowTextW(pState->hEditCommand, cmdBuf, 1024);
+                            pState->label = labelBuf;
+                            pState->command = cmdBuf;
+                            pState->admin = (SendMessageW(pState->hCheckAdmin, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                            pState->accent = (SendMessageW(pState->hCheckAccent, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                            pState->accepted = !pState->label.empty() && !pState->command.empty();
+                            DestroyWindow(hWnd);
+                            return 0;
+                        }
+                        if (id == IDCANCEL) {
+                            pState->accepted = false;
+                            DestroyWindow(hWnd);
+                            return 0;
+                        }
+                        break;
+                    }
+                    case WM_DESTROY: {
+                        DeleteObject(pState->hbrBg);
+                        DeleteObject(pState->hbrEdit);
+                        DeleteObject(pState->hFontMain);
+                        DeleteObject(pState->hFontBold);
+                        return 0;
+                    }
+                    case WM_CLOSE: {
+                        pState->accepted = false;
+                        DestroyWindow(hWnd);
+                        return 0;
+                    }
+                }
+                return DefWindowProcW(hWnd, msg, wParam, lParam);
+            };
+            wc.hInstance = GetModuleHandle(nullptr);
+            wc.lpszClassName = L"PerdangaFooterModalDialog";
+            wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+            wc.hbrBackground = nullptr;
+            RegisterClassExW(&wc);
+            s_classRegistered = true;
+        }
+
+        int dlgW = 420;
+        int dlgH = 284;
+
+        RECT parentRect = { 0, 0, 0, 0 };
+        if (hParent) GetWindowRect(hParent, &parentRect);
+        int dlgX = parentRect.left + (parentRect.right - parentRect.left - dlgW) / 2;
+        int dlgY = parentRect.top + (parentRect.bottom - parentRect.top - dlgH) / 2;
+
+        HWND hDlg = CreateWindowExW(
+            WS_EX_DLGMODALFRAME | WS_EX_TOPMOST,
+            L"PerdangaFooterModalDialog", title,
+            WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+            dlgX, dlgY, dlgW, dlgH,
+            hParent, nullptr, GetModuleHandle(nullptr), &state
+        );
+
+        BOOL bDark = isDark;
+        DwmSetWindowAttribute(hDlg, DWMWA_USE_IMMERSIVE_DARK_MODE, &bDark, sizeof(bDark));
+        DWM_WINDOW_CORNER_PREFERENCE corner = DWMWCP_ROUND;
+        DwmSetWindowAttribute(hDlg, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
+        COLORREF bdr = state.clrBorder;
+        DwmSetWindowAttribute(hDlg, DWMWA_BORDER_COLOR, &bdr, sizeof(bdr));
+
+        MSG msg;
+        while (IsWindow(hDlg)) {
+            if (!GetMessageW(&msg, nullptr, 0, 0)) {
+                PostQuitMessage((int)msg.wParam);
+                break;
+            }
+            if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
+                DestroyWindow(hDlg);
+                break;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        g_isModalDialogOpen = false;
+        if (hParent) SetForegroundWindow(hParent);
+
+        if (state.accepted) {
+            inOutLabel = state.label;
+            inOutCommand = state.command;
+            inOutAdmin = state.admin;
+            inOutAccent = state.accent;
+            return true;
+        }
+        return false;
     }
 };

@@ -1,0 +1,10 @@
+rules.md
+backup/
+build/
+dist/
+scratch/
+scracth/
+bin/*.exe
+*.map
+*.pdb
+*.ilk

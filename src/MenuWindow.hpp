@@ -405,17 +405,20 @@ public:
                 bool togHov = PtInRect(&g_toggleViewRect, pt);
                 if (togHov != g_toggleViewHovered) { g_toggleViewHovered = togHov; InvalidateRect(hwnd, &g_toggleViewRect, FALSE); }
 
-                bool pwrHov = PtInRect(&g_powerButtonRect, pt);
-                if (pwrHov != g_powerHovered) { g_powerHovered = pwrHov; InvalidateRect(hwnd, &g_powerButtonRect, FALSE); }
-
-                bool setHov = PtInRect(&g_settingsButtonRect, pt);
-                if (setHov != g_settingsHovered) { g_settingsHovered = setHov; InvalidateRect(hwnd, &g_settingsButtonRect, FALSE); }
-
-                bool expHov = PtInRect(&g_explorerButtonRect, pt);
-                if (expHov != g_explorerHovered) { g_explorerHovered = expHov; InvalidateRect(hwnd, &g_explorerButtonRect, FALSE); }
-
-                bool dwnHov = PtInRect(&g_downloadsButtonRect, pt);
-                if (dwnHov != g_downloadsHovered) { g_downloadsHovered = dwnHov; InvalidateRect(hwnd, &g_downloadsButtonRect, FALSE); }
+                RECT footerClientRc;
+                GetClientRect(hwnd, &footerClientRc);
+                RecalculateFooterLayout(footerClientRc);
+                int footerHover = GetFooterButtonIndexAtPoint(pt);
+                if (footerHover != g_footerHoverIndex) {
+                    g_footerHoverIndex = footerHover;
+                    RECT footerZone = {
+                        0,
+                        (std::max)(0L, (long)footerClientRc.bottom - 220),
+                        footerClientRc.right,
+                        footerClientRc.bottom
+                    };
+                    InvalidateRect(hwnd, &footerZone, FALSE);
+                }
 
                 int scrollStartY = g_isSearchMode ? TABLE_ROW_START_Y : GRID_START_Y;
                 int scrollHeight = g_isSearchMode ? TABLE_VIEWPORT_HEIGHT : VIEWPORT_HEIGHT;
@@ -452,10 +455,7 @@ public:
                     g_scrollLeftHovered = false;
                     g_scrollRightHovered = false;
                     g_toggleViewHovered = false;
-                    g_powerHovered = false;
-                    g_settingsHovered = false;
-                    g_explorerHovered = false;
-                    g_downloadsHovered = false;
+                    g_footerHoverIndex = -1;
                     g_isScrollbarHovered = false;
                     InvalidateGridArea();
                 }
@@ -541,8 +541,38 @@ public:
                 }
 
                 if (clientPt.y >= rc.bottom - 52) {
-                    if (PtInRect(&g_powerButtonRect, clientPt)) {
+                    RecalculateFooterLayout(rc);
+                    int footerIdx = GetFooterButtonIndexAtPoint(clientPt);
+
+                    if (footerIdx >= 0 && _wcsicmp(Config::g_footerButtons[footerIdx].id.c_str(), L"power") == 0) {
                         MenuInteraction::g_isPowerMenuOpen = !MenuInteraction::g_isPowerMenuOpen;
+                        InvalidateRect(hwnd, nullptr, FALSE);
+                        return 0;
+                    }
+
+                    int cmd = MenuInteraction::ShowFooterContextMenu(hwnd, pt, footerIdx);
+                    if (cmd == ID_FOOTER_ADD) {
+                        std::wstring label, command;
+                        bool admin = false;
+                        bool accent = false;
+                        const wchar_t* title = Config::IsRussian() ? L"\x041D\x043E\x0432\x0430\x044F \x043A\x043D\x043E\x043F\x043A\x0430" : L"New Button";
+                        if (MenuInteraction::PromptFooterButtonDialog(hwnd, title, label, command, admin, accent)) {
+                            Config::AddFooterButton(label, command, admin, accent);
+                            RecalculateFooterLayout(rc);
+                            InvalidateRect(hwnd, nullptr, FALSE);
+                        }
+                    } else if (cmd == ID_FOOTER_REMOVE) {
+                        if (footerIdx >= 0) {
+                            Config::RemoveFooterButton((size_t)footerIdx);
+                            g_footerHoverIndex = -1;
+                            RecalculateFooterLayout(rc);
+                            InvalidateRect(hwnd, nullptr, FALSE);
+                        }
+                    } else if (cmd >= ID_FOOTER_TOGGLE_BASE && cmd < ID_FOOTER_TOGGLE_BASE + (int)Config::g_footerButtons.size()) {
+                        size_t index = (size_t)(cmd - ID_FOOTER_TOGGLE_BASE);
+                        Config::SetFooterButtonVisible(index, !Config::g_footerButtons[index].visible);
+                        g_footerHoverIndex = -1;
+                        RecalculateFooterLayout(rc);
                         InvalidateRect(hwnd, nullptr, FALSE);
                     }
                     return 0;
@@ -701,58 +731,45 @@ public:
                     return 0;
                 }
 
-                if (PtInRect(&g_powerButtonRect, pt)) {
-                    MenuInteraction::g_isPowerMenuOpen = !MenuInteraction::g_isPowerMenuOpen;
-                    InvalidateRect(hwnd, nullptr, FALSE);
+                RECT footerClientRc;
+                GetClientRect(hwnd, &footerClientRc);
+                RecalculateFooterLayout(footerClientRc);
+                int footerIdx = GetFooterButtonIndexAtPoint(pt);
+                if (footerIdx >= 0) {
+                    const Config::FooterButton& footerBtn = Config::g_footerButtons[footerIdx];
+
+                    if (_wcsicmp(footerBtn.id.c_str(), L"power") == 0) {
+                        MenuInteraction::g_isPowerMenuOpen = !MenuInteraction::g_isPowerMenuOpen;
+                        InvalidateRect(hwnd, nullptr, FALSE);
+                        return 0;
+                    }
+
+                    bool shiftHeld = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+                    if (shiftHeld) {
+                        g_suppressCloseOnDeactivate = true;
+                        SetTimer(hwnd, TIMER_RESET_DEACTIVATE, 600, nullptr);
+                    }
+
+                    if (_wcsicmp(footerBtn.id.c_str(), L"settings") == 0) {
+                        MenuInteraction::LaunchShellTarget(L"ms-settings:");
+                    } else if (_wcsicmp(footerBtn.id.c_str(), L"explorer") == 0) {
+                        MenuInteraction::LaunchShellTarget(L"explorer.exe");
+                    } else if (_wcsicmp(footerBtn.id.c_str(), L"downloads") == 0) {
+                        MenuInteraction::LaunchShellTarget(L"shell:Downloads");
+                    } else {
+                        MenuInteraction::ExecuteFooterButton(footerBtn);
+                    }
+
+                    if (shiftHeld) {
+                        SetWindowPos(g_hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                        SetForegroundWindow(g_hWnd);
+                    } else {
+                        CloseImmediately();
+                    }
                     return 0;
                 }
 
                 bool isShiftHeld = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
-
-                if (PtInRect(&g_settingsButtonRect, pt)) {
-                    if (isShiftHeld) {
-                        g_suppressCloseOnDeactivate = true;
-                        SetTimer(hwnd, TIMER_RESET_DEACTIVATE, 600, nullptr);
-                    }
-                    MenuInteraction::LaunchShellTarget(L"ms-settings:");
-                    if (isShiftHeld) {
-                        SetWindowPos(g_hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-                        SetForegroundWindow(g_hWnd);
-                    } else {
-                        CloseImmediately();
-                    }
-                    return 0;
-                }
-
-                if (PtInRect(&g_explorerButtonRect, pt)) {
-                    if (isShiftHeld) {
-                        g_suppressCloseOnDeactivate = true;
-                        SetTimer(hwnd, TIMER_RESET_DEACTIVATE, 600, nullptr);
-                    }
-                    MenuInteraction::LaunchShellTarget(L"explorer.exe");
-                    if (isShiftHeld) {
-                        SetWindowPos(g_hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-                        SetForegroundWindow(g_hWnd);
-                    } else {
-                        CloseImmediately();
-                    }
-                    return 0;
-                }
-
-                if (PtInRect(&g_downloadsButtonRect, pt)) {
-                    if (isShiftHeld) {
-                        g_suppressCloseOnDeactivate = true;
-                        SetTimer(hwnd, TIMER_RESET_DEACTIVATE, 600, nullptr);
-                    }
-                    MenuInteraction::LaunchShellTarget(L"shell:Downloads");
-                    if (isShiftHeld) {
-                        SetWindowPos(g_hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-                        SetForegroundWindow(g_hWnd);
-                    } else {
-                        CloseImmediately();
-                    }
-                    return 0;
-                }
 
                 int maxIdx = g_isSearchMode ? (int)g_searchResults.size() : (int)g_displayItems.size();
                 if (g_hoveredIndex >= 0 && g_hoveredIndex < maxIdx) {
@@ -866,20 +883,27 @@ public:
                 }
 
                 int footerY = rc.bottom - 52;
-                g_powerButtonRect     = { rc.right - 62,  footerY + 6, rc.right - 24,  footerY + 44 };
-                g_settingsButtonRect  = { rc.right - 106, footerY + 6, rc.right - 68,  footerY + 44 };
-                g_explorerButtonRect  = { rc.right - 150, footerY + 6, rc.right - 112, footerY + 44 };
-                g_downloadsButtonRect = { rc.right - 194, footerY + 6, rc.right - 156, footerY + 44 };
+                RecalculateFooterLayout(rc);
 
                 std::wstring hoveredPath = L"";
                 int searchCount = (int)g_searchResults.size();
 
                 MenuRenderer::DrawFooterBar(g, rc,
-                                            g_powerButtonRect, g_powerHovered,
-                                            g_settingsButtonRect, g_settingsHovered,
-                                            g_explorerButtonRect, g_explorerHovered,
-                                            g_downloadsButtonRect, g_downloadsHovered,
+                                            Config::g_footerButtons, g_footerButtonRects,
+                                            g_footerHoverIndex,
                                             hasSearch, (hasSearch ? searchCount : (int)g_displayItems.size()), hoveredPath);
+
+                if (!MenuInteraction::g_isPowerMenuOpen &&
+                    g_footerHoverIndex >= 0 && g_footerHoverIndex < (int)Config::g_footerButtons.size() &&
+                    g_footerHoverIndex < (int)g_footerButtonRects.size()) {
+                    const auto& hoveredBtn = Config::g_footerButtons[g_footerHoverIndex];
+                    if (_wcsicmp(hoveredBtn.id.c_str(), L"pss") == 0) {
+                        std::wstring pssDesc = Config::IsRussian()
+                            ? L"Запускает универсальный набор инструментов PowerShell для развёртывания и настройки программ в Windows."
+                            : L"Launches an all-in-one PowerShell toolkit for Windows software deployment and configuration.";
+                        MenuRenderer::DrawFooterTooltip(g, rc, g_footerButtonRects[g_footerHoverIndex], L"PSS", pssDesc);
+                    }
+                }
 
                 if (MenuInteraction::g_isPowerMenuOpen) {
                     g_powerFlyoutRect = { rc.right - 236, footerY - 168, rc.right - 24, footerY - 4 };

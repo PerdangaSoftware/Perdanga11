@@ -51,7 +51,7 @@ if %ERRORLEVEL% neq 0 (
 )
 
 echo [2/4] Compiling Perdanga11.exe...
-cl.exe /O2 /Os /EHsc /std:c++17 /utf-8 /I"src" /Fo"build\\" /Fe"bin\Perdanga11.exe" src\main.cpp build\resource.res /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib shell32.lib dwmapi.lib advapi32.lib ole32.lib oleaut32.lib comdlg32.lib comctl32.lib powrprof.lib gdiplus.lib uiautomationcore.lib
+cl.exe /O2 /Os /EHsc /std:c++17 /utf-8 /I"src" /Fo"build\\" /Fe"bin\Perdanga11.exe" src\main.cpp build\resource.res /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib shell32.lib dwmapi.lib advapi32.lib ole32.lib oleaut32.lib comdlg32.lib comctl32.lib powrprof.lib uxtheme.lib gdiplus.lib uiautomationcore.lib
 if %ERRORLEVEL% neq 0 (
     echo [ERROR] Perdanga11.exe compilation failed.
     exit /b %ERRORLEVEL%
@@ -111,3 +111,4 @@ echo  - Inno Installer:  dist\Perdanga11_Setup.exe
 echo =======================================================
 
 start "" "bin\Perdanga11.exe"
+

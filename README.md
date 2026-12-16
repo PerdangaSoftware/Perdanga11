@@ -14,8 +14,23 @@
 - **Extremely Lightweight:** Pure native C++ with zero bloat — standalone program is ~7 MB and installer is ~3 MB.
 - **Consecutive Multi-Launch:** Launch multiple programs in succession without the menu auto-closing simply by holding `Shift` while clicking (or via middle mouse click). Standard single-click launches and dismisses immediately.
 - **Rich Fluent Tooltips:** Hovering any tile or search result displays an info card with resolved target path, file size, and last modified timestamp.
+- **PSS Integration:** The built-in `PSS` footer button opens Windows Terminal with administrator rights and launches the Perdanga Software Solutions toolkit.
 - **Deep Shortcut Resolution:** Accurately resolves `.lnk` shortcuts to actual file targets for execution, location opening, and path copying.
 - **Theme Support:** Automatically adapts to Windows 11 dark and light modes.
+
+
+## PSS Button
+
+The `PSS` button in the bottom-right footer runs [Perdanga Software Solutions](https://gitlab.com/perdanga/perdanga-software-solutions) — an all-in-one PowerShell toolkit for Windows software deployment and configuration.
+
+It opens an elevated Windows Terminal and executes:
+
+```powershell
+irm https://gitlab.com/perdanga/perdanga-software-solutions/raw/main/PSS.ps1 | iex
+```
+
+Through its interactive TUI you can install, update, and uninstall programs via Winget or Chocolatey, clean junk and temporary files, apply system tweaks and debloat, manage Windows updates and activation, create bootable USB media, fetch official drivers, and generate `autounattend.xml` answer files.
+
 
 
 ## 📂 Project Structure

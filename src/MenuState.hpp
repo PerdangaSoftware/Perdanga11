@@ -121,15 +121,9 @@ public:
     static inline bool g_toggleViewHovered = false;
 
     static inline RECT g_powerButtonRect = { 0, 0, 0, 0 };
-    static inline RECT g_settingsButtonRect = { 0, 0, 0, 0 };
-    static inline RECT g_explorerButtonRect = { 0, 0, 0, 0 };
-    static inline RECT g_downloadsButtonRect = { 0, 0, 0, 0 };
     static inline RECT g_powerFlyoutRect = { 0, 0, 0, 0 };
-
-    static inline bool g_powerHovered = false;
-    static inline bool g_settingsHovered = false;
-    static inline bool g_explorerHovered = false;
-    static inline bool g_downloadsHovered = false;
+    static inline std::vector<RECT> g_footerButtonRects;
+    static inline int g_footerHoverIndex = -1;
 
     static inline int g_dragPotentialIndex = -1;
     static inline int g_dragItemIndex = -1;
@@ -274,6 +268,7 @@ public:
         g_tooltipItemIndex = -1;
         g_justLaunchedIndex = -1;
         g_suppressCloseOnDeactivate = false;
+        g_footerHoverIndex = -1;
         MenuInteraction::g_isPowerMenuOpen = false;
         ShowWindow(g_hWnd, SW_HIDE);
         SetLayeredWindowAttributes(g_hWnd, 0, 0, LWA_ALPHA);
@@ -324,6 +319,32 @@ public:
             }
             return -1;
         }
+    }
+
+    static void RecalculateFooterLayout(const RECT& rc) {
+        g_footerButtonRects.assign(Config::g_footerButtons.size(), RECT{ 0, 0, 0, 0 });
+        g_powerButtonRect = { 0, 0, 0, 0 };
+
+        int footerY = rc.bottom - 52;
+        int right = rc.right - 24;
+        for (int i = (int)Config::g_footerButtons.size() - 1; i >= 0; --i) {
+            const auto& btn = Config::g_footerButtons[i];
+            if (!btn.visible) continue;
+
+            int width = Config::GetFooterButtonGlyph(btn).empty() ? 48 : 38;
+            RECT r = { right - width, footerY + 6, right, footerY + 44 };
+            g_footerButtonRects[i] = r;
+            if (_wcsicmp(btn.id.c_str(), L"power") == 0) g_powerButtonRect = r;
+            right = r.left - 6;
+        }
+    }
+
+    static int GetFooterButtonIndexAtPoint(const POINT& pt) {
+        for (size_t i = 0; i < g_footerButtonRects.size(); ++i) {
+            if (!Config::g_footerButtons[i].visible) continue;
+            if (PtInRect(&g_footerButtonRects[i], pt)) return (int)i;
+        }
+        return -1;
     }
 
     static bool PinAppByName(const std::wstring& appName) {
@@ -919,6 +940,7 @@ public:
             g_tooltipItemIndex = -1;
             g_justLaunchedIndex = -1;
             g_suppressCloseOnDeactivate = false;
+            g_footerHoverIndex = -1;
             ReloadPinnedData();
             SetWindowTextW(g_hSearchEdit, L"");
 

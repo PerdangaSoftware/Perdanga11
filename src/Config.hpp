@@ -100,10 +100,22 @@ public:
 
 class Config {
 public:
+    struct FooterButton {
+        std::wstring id;
+        std::wstring label;
+        std::wstring glyph;
+        std::wstring command;
+        bool isAdmin = false;
+        bool visible = true;
+        bool accent = false;
+        bool builtin = false;
+    };
+
     static const inline size_t MAX_TABS = 128;
 
     static inline std::shared_ptr<const IndexSnapshot> g_indexSnapshot;
     static inline std::vector<TabDefinition> g_tabs;
+    static inline std::vector<FooterButton> g_footerButtons;
     static inline int g_activeTabIndex = 0;
     static inline std::mutex g_indexMutex;
     static inline bool g_isIndexingComplete = false;
@@ -605,6 +617,8 @@ public:
         else if (_wcsicmp(langBuf, L"en") == 0) g_configuredLanguage = AppLanguage::English;
         else g_configuredLanguage = AppLanguage::Auto;
 
+        LoadFooterButtons();
+
         wchar_t tabsList[2048] = { 0 };
         GetPrivateProfileStringW(L"Settings", L"Tabs", L"", tabsList, 2048, iniPath.c_str());
 
@@ -702,6 +716,190 @@ public:
         }
 
         WritePrivateProfileStringW(L"Settings", L"Tabs", tabIdList.c_str(), iniPath.c_str());
+    }
+
+    static std::wstring GetFooterBuiltinLabel(const std::wstring& id) {
+        if (id == L"pss") return L"PSS";
+        if (id == L"downloads") return IsRussian() ? L"\x0417\x0430\x0433\x0440\x0443\x0437\x043A\x0438" : L"Downloads";
+        if (id == L"explorer") return IsRussian() ? L"\x041F\x0440\x043E\x0432\x043E\x0434\x043D\x0438\x043A" : L"Explorer";
+        if (id == L"settings") return IsRussian() ? L"\x041F\x0430\x0440\x0430\x043C\x0435\x0442\x0440\x044B" : L"Settings";
+        if (id == L"power") return IsRussian() ? L"\x041F\x0438\x0442\x0430\x043D\x0438\x0435" : L"Power";
+        return id;
+    }
+
+    static const wchar_t* GetFooterBuiltinGlyph(const std::wstring& id) {
+        if (id == L"pss") return L"";
+        if (id == L"downloads") return L"\xE896";
+        if (id == L"explorer") return L"\xED25";
+        if (id == L"settings") return L"\xE713";
+        if (id == L"power") return L"\xE7E8";
+        return L"";
+    }
+
+    static std::wstring GetDefaultPssCommand() {
+        return L"wt.exe powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \"irm https://gitlab.com/perdanga/perdanga-software-solutions/raw/main/PSS.ps1 | iex\"";
+    }
+
+    static bool IsBuiltinFooterId(const std::wstring& id) {
+        return id == L"pss" || id == L"downloads" || id == L"explorer" || id == L"settings" || id == L"power";
+    }
+
+    static std::wstring GetFooterButtonLabel(const FooterButton& btn) {
+        if (btn.builtin) return GetFooterBuiltinLabel(btn.id);
+        return btn.label;
+    }
+
+    static std::wstring GetFooterButtonGlyph(const FooterButton& btn) {
+        if (btn.builtin) return GetFooterBuiltinGlyph(btn.id);
+        return btn.glyph;
+    }
+
+    static FooterButton* FindFooterButton(const std::wstring& id) {
+        for (auto& btn : g_footerButtons) {
+            if (_wcsicmp(btn.id.c_str(), id.c_str()) == 0) return &btn;
+        }
+        return nullptr;
+    }
+
+    static void ApplyFooterDefaults() {
+        g_footerButtons.clear();
+
+        FooterButton pss;
+        pss.id = L"pss";
+        pss.label = L"PSS";
+        pss.command = GetDefaultPssCommand();
+        pss.isAdmin = true;
+        pss.accent = false;
+        pss.builtin = true;
+        pss.visible = true;
+        g_footerButtons.push_back(pss);
+
+        const wchar_t* builtins[] = { L"downloads", L"explorer", L"settings", L"power" };
+        for (const wchar_t* id : builtins) {
+            FooterButton btn;
+            btn.id = id;
+            btn.label = GetFooterBuiltinLabel(id);
+            btn.glyph = GetFooterBuiltinGlyph(id);
+            btn.builtin = true;
+            btn.visible = true;
+            g_footerButtons.push_back(btn);
+        }
+
+        SaveFooterButtons();
+    }
+
+    static void SaveFooterButtons() {
+        EnsureConfigUnicode();
+        std::wstring iniPath = GetConfigPath();
+        std::wstring idList;
+
+        for (size_t i = 0; i < g_footerButtons.size(); ++i) {
+            if (i > 0) idList += L",";
+            idList += g_footerButtons[i].id;
+
+            std::wstring sec = L"Footer_" + g_footerButtons[i].id;
+            WritePrivateProfileStringW(sec.c_str(), L"Label", g_footerButtons[i].label.c_str(), iniPath.c_str());
+            WritePrivateProfileStringW(sec.c_str(), L"Glyph", g_footerButtons[i].glyph.c_str(), iniPath.c_str());
+            WritePrivateProfileStringW(sec.c_str(), L"Command", g_footerButtons[i].command.c_str(), iniPath.c_str());
+            WritePrivateProfileStringW(sec.c_str(), L"Admin", g_footerButtons[i].isAdmin ? L"1" : L"0", iniPath.c_str());
+            WritePrivateProfileStringW(sec.c_str(), L"Visible", g_footerButtons[i].visible ? L"1" : L"0", iniPath.c_str());
+            WritePrivateProfileStringW(sec.c_str(), L"Accent", g_footerButtons[i].accent ? L"1" : L"0", iniPath.c_str());
+        }
+
+        WritePrivateProfileStringW(L"Settings", L"FooterButtons", idList.c_str(), iniPath.c_str());
+    }
+
+    static void LoadFooterButtons() {
+        EnsureConfigUnicode();
+        std::wstring iniPath = GetConfigPath();
+
+        wchar_t listBuf[2048] = { 0 };
+        GetPrivateProfileStringW(L"Settings", L"FooterButtons", L"", listBuf, 2048, iniPath.c_str());
+
+        g_footerButtons.clear();
+        bool needsSave = false;
+        if (listBuf[0] == L'\0') {
+            ApplyFooterDefaults();
+            return;
+        }
+
+        std::wstring idList = listBuf;
+        size_t start = 0;
+        while (start < idList.length() && g_footerButtons.size() < 64) {
+            size_t comma = idList.find(L',', start);
+            std::wstring id = (comma == std::wstring::npos) ? idList.substr(start) : idList.substr(start, comma - start);
+            if (!id.empty()) {
+                FooterButton btn;
+                btn.id = id;
+                btn.builtin = IsBuiltinFooterId(id);
+                std::wstring sec = L"Footer_" + id;
+
+                wchar_t buf[2048] = { 0 };
+                GetPrivateProfileStringW(sec.c_str(), L"Label", id.c_str(), buf, 2048, iniPath.c_str());
+                btn.label = buf;
+
+                wchar_t glyphBuf[16] = { 0 };
+                GetPrivateProfileStringW(sec.c_str(), L"Glyph", L"", glyphBuf, 16, iniPath.c_str());
+                btn.glyph = glyphBuf;
+
+                wchar_t cmdBuf[2048] = { 0 };
+                GetPrivateProfileStringW(sec.c_str(), L"Command", L"", cmdBuf, 2048, iniPath.c_str());
+                btn.command = cmdBuf;
+
+                btn.isAdmin = (GetPrivateProfileIntW(sec.c_str(), L"Admin", 0, iniPath.c_str()) != 0);
+                btn.visible = (GetPrivateProfileIntW(sec.c_str(), L"Visible", 1, iniPath.c_str()) != 0);
+                btn.accent = (GetPrivateProfileIntW(sec.c_str(), L"Accent", 0, iniPath.c_str()) != 0);
+
+                if (btn.builtin) {
+                    btn.label = GetFooterBuiltinLabel(id);
+                    btn.glyph = GetFooterBuiltinGlyph(id);
+                }
+
+                if (id == L"pss") {
+                    if (btn.command != GetDefaultPssCommand() || btn.accent || !btn.isAdmin) {
+                        btn.command = GetDefaultPssCommand();
+                        btn.accent = false;
+                        btn.isAdmin = true;
+                        needsSave = true;
+                    }
+                }
+
+                g_footerButtons.push_back(btn);
+            }
+            if (comma == std::wstring::npos) break;
+            start = comma + 1;
+        }
+
+        if (g_footerButtons.empty()) {
+            ApplyFooterDefaults();
+        } else if (needsSave) {
+            SaveFooterButtons();
+        }
+    }
+
+    static void AddFooterButton(const std::wstring& label, const std::wstring& command, bool isAdmin, bool accent) {
+        FooterButton btn;
+        btn.id = L"custom_" + std::to_wstring(GetTickCount64());
+        btn.label = label;
+        btn.command = command;
+        btn.isAdmin = isAdmin;
+        btn.accent = accent;
+        btn.visible = true;
+        g_footerButtons.push_back(btn);
+        SaveFooterButtons();
+    }
+
+    static void RemoveFooterButton(size_t index) {
+        if (index >= g_footerButtons.size()) return;
+        if (g_footerButtons[index].builtin) return;
+        g_footerButtons.erase(g_footerButtons.begin() + index);
+        SaveFooterButtons();
+    }
+
+    static void SetFooterButtonVisible(size_t index, bool visible) {
+        if (index >= g_footerButtons.size()) return;
+        g_footerButtons[index].visible = visible;
+        SaveFooterButtons();
     }
 
     static TabDefinition& GetActiveTab() {

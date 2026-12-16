@@ -33,6 +33,7 @@ public:
     static inline Gdiplus::Font* g_pGlyphFont = nullptr;
     static inline Gdiplus::Font* g_pTooltipGlyphFont = nullptr;
     static inline Gdiplus::Font* g_pFooterGlyphFont = nullptr;
+    static inline Gdiplus::Font* g_pFooterLabelFont = nullptr;
 
     static void InitFonts() {
         g_pFontDisplay = new Gdiplus::FontFamily(L"Segoe UI Variable Display");
@@ -74,6 +75,7 @@ public:
         g_pGlyphFont = new Gdiplus::Font(g_pGlyphFamily, 11.5f, Gdiplus::FontStyleRegular, Gdiplus::UnitPoint);
         g_pTooltipGlyphFont = new Gdiplus::Font(g_pGlyphFamily, 9.5f, Gdiplus::FontStyleRegular, Gdiplus::UnitPoint);
         g_pFooterGlyphFont = new Gdiplus::Font(g_pGlyphFamily, 13.5f, Gdiplus::FontStyleRegular, Gdiplus::UnitPoint);
+        g_pFooterLabelFont = new Gdiplus::Font(g_pFontText, 8.6f, Gdiplus::FontStyleBold, Gdiplus::UnitPoint);
     }
 
     static void FreeFonts() {
@@ -89,6 +91,7 @@ public:
         delete g_pGlyphFont;
         delete g_pTooltipGlyphFont;
         delete g_pFooterGlyphFont;
+        delete g_pFooterLabelFont;
 
         delete g_pFontDisplay;
         delete g_pFontText;
@@ -284,10 +287,9 @@ public:
     }
 
     static void DrawFooterBar(Gdiplus::Graphics& g, const RECT& rc,
-                              const RECT& pwrRect, bool pwrHovered,
-                              const RECT& setRect, bool setHovered,
-                              const RECT& expRect, bool expHovered,
-                              const RECT& dwnRect, bool dwnHovered,
+                              const std::vector<Config::FooterButton>& buttons,
+                              const std::vector<RECT>& buttonRects,
+                              int hoverIndex,
                               bool isSearchMode = false, int searchResultCount = 0,
                               const std::wstring& hoveredItemPath = L"") {
         float footerY = (float)rc.bottom - 52.0f;
@@ -315,22 +317,53 @@ public:
         centerFormat.SetAlignment(Gdiplus::StringAlignmentCenter);
         centerFormat.SetLineAlignment(Gdiplus::StringAlignmentCenter);
 
-        auto drawFooterButton = [&](const RECT& r, bool hovered, const wchar_t* glyph) {
-            Gdiplus::RectF btnRect((float)r.left, (float)r.top, (float)(r.right - r.left), (float)(r.bottom - r.top));
-            if (hovered) {
+        Gdiplus::StringFormat labelFormat;
+        labelFormat.SetAlignment(Gdiplus::StringAlignmentCenter);
+        labelFormat.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+        labelFormat.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+        labelFormat.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+
+        Gdiplus::Color accentColor = Config::IsDarkMode()
+            ? Gdiplus::Color(255, 96, 175, 255)
+            : Gdiplus::Color(255, 0, 103, 192);
+
+        for (size_t i = 0; i < buttons.size(); ++i) {
+            if (!buttons[i].visible || i >= buttonRects.size()) continue;
+            const RECT& r = buttonRects[i];
+            if (r.right <= r.left) continue;
+
+            bool hovered = ((int)i == hoverIndex);
+            bool accent = buttons[i].accent;
+
+            Gdiplus::RectF btnRect((float)r.left, (float)r.top,
+                                   (float)(r.right - r.left), (float)(r.bottom - r.top));
+
+            if (accent || hovered) {
                 Gdiplus::GraphicsPath path;
                 AddRoundedRectToPath(path, btnRect, 7.0f);
-                Gdiplus::SolidBrush hovBrush(GetHoverColor());
-                g.FillPath(&hovBrush, &path);
-            }
-            Gdiplus::SolidBrush glyphBrush(hovered ? GetTextPrimaryColor() : GetTextSecondaryColor());
-            g.DrawString(glyph, -1, g_pFooterGlyphFont, btnRect, &centerFormat, &glyphBrush);
-        };
 
-        drawFooterButton(dwnRect, dwnHovered, L"\xE896");
-        drawFooterButton(expRect, expHovered, L"\xED25");
-        drawFooterButton(setRect, setHovered, L"\xE713");
-        drawFooterButton(pwrRect, pwrHovered, L"\xE7E8");
+                Gdiplus::Color fillColor;
+                if (accent) {
+                    fillColor = Config::IsDarkMode()
+                        ? (hovered ? Gdiplus::Color(80, 96, 175, 255) : Gdiplus::Color(40, 96, 175, 255))
+                        : (hovered ? Gdiplus::Color(58, 0, 103, 192) : Gdiplus::Color(28, 0, 103, 192));
+                } else {
+                    fillColor = GetHoverColor();
+                }
+                Gdiplus::SolidBrush fillBrush(fillColor);
+                g.FillPath(&fillBrush, &path);
+            }
+
+            Gdiplus::SolidBrush textBrush(accent ? accentColor : (hovered ? GetTextPrimaryColor() : GetTextSecondaryColor()));
+
+            std::wstring glyph = Config::GetFooterButtonGlyph(buttons[i]);
+            if (!glyph.empty()) {
+                g.DrawString(glyph.c_str(), -1, g_pFooterGlyphFont, btnRect, &centerFormat, &textBrush);
+            } else {
+                std::wstring label = Config::GetFooterButtonLabel(buttons[i]);
+                g.DrawString(label.c_str(), -1, g_pFooterLabelFont, btnRect, &labelFormat, &textBrush);
+            }
+        }
     }
 
     static void DrawPowerFlyoutUpward(Gdiplus::Graphics& g, const RECT& flyoutRect, int hoverIndex) {
@@ -396,6 +429,61 @@ public:
             Gdiplus::RectF labelRect(itemRect.X + 36.0f, itemRect.Y, itemRect.Width - 40.0f, itemRect.Height);
             g.DrawString(txt, -1, g_pMenuFont, labelRect, &textFormat, &textBrush);
         }
+    }
+
+    static void DrawFooterTooltip(Gdiplus::Graphics& g, const RECT& windowRc, const RECT& anchor,
+                                  const std::wstring& title, const std::wstring& description) {
+        const float maxTextW = 300.0f;
+        const float padX = 14.0f;
+        const float padY = 10.0f;
+
+        Gdiplus::StringFormat wrapFormat;
+        wrapFormat.SetAlignment(Gdiplus::StringAlignmentNear);
+        wrapFormat.SetLineAlignment(Gdiplus::StringAlignmentNear);
+
+        Gdiplus::RectF measureRect(0.0f, 0.0f, maxTextW, 1000.0f);
+        Gdiplus::RectF titleBounds(0, 0, 0, 0);
+        Gdiplus::RectF descBounds(0, 0, 0, 0);
+
+        g.MeasureString(title.c_str(), -1, g_pTooltipBoldFont, measureRect, &wrapFormat, &titleBounds);
+        g.MeasureString(description.c_str(), -1, g_pTooltipFont, measureRect, &wrapFormat, &descBounds);
+
+        float contentW = (std::max)(titleBounds.Width, descBounds.Width);
+        float cardW = (std::max)(200.0f, contentW + padX * 2.0f);
+        cardW = (std::min)(cardW, maxTextW + padX * 2.0f);
+        float cardH = padY * 2.0f + titleBounds.Height + 6.0f + descBounds.Height;
+
+        float cardX = (float)anchor.right - cardW;
+        cardX = (std::max)(24.0f, (std::min)((float)windowRc.right - 24.0f - cardW, cardX));
+        float cardY = (float)anchor.top - cardH - 10.0f;
+
+        Gdiplus::RectF cardRect(cardX, cardY, cardW, cardH);
+
+        for (int s = 3; s >= 1; --s) {
+            Gdiplus::GraphicsPath shadowPath;
+            Gdiplus::RectF shadowRectF = cardRect;
+            shadowRectF.Offset(0.0f, (float)s * 1.5f);
+            shadowRectF.Inflate((float)s * 1.2f, (float)s * 1.2f);
+            AddRoundedRectToPath(shadowPath, shadowRectF, 8.0f + (float)s * 1.5f);
+            Gdiplus::SolidBrush shadowBrush(Config::IsDarkMode() ? Gdiplus::Color(28, 0, 0, 0) : Gdiplus::Color(16, 0, 0, 0));
+            g.FillPath(&shadowBrush, &shadowPath);
+        }
+
+        Gdiplus::GraphicsPath cardPath;
+        AddRoundedRectToPath(cardPath, cardRect, 8.0f);
+        Gdiplus::SolidBrush cardBg(GetCardBgColor());
+        Gdiplus::Pen cardBorder(GetBorderColor(), 1.0f);
+        g.FillPath(&cardBg, &cardPath);
+        g.DrawPath(&cardBorder, &cardPath);
+
+        Gdiplus::SolidBrush titleBrush(GetTextPrimaryColor());
+        Gdiplus::SolidBrush descBrush(GetTextSecondaryColor());
+
+        Gdiplus::RectF titleRect(cardX + padX, cardY + padY, cardW - padX * 2.0f, titleBounds.Height);
+        Gdiplus::RectF descRect(cardX + padX, titleRect.Y + titleBounds.Height + 6.0f, cardW - padX * 2.0f, descBounds.Height);
+
+        g.DrawString(title.c_str(), -1, g_pTooltipBoldFont, titleRect, &wrapFormat, &titleBrush);
+        g.DrawString(description.c_str(), -1, g_pTooltipFont, descRect, &wrapFormat, &descBrush);
     }
 
     static void DrawEmptyCard(Gdiplus::Graphics& g, const RECT& rc) {
