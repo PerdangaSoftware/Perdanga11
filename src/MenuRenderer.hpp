@@ -431,61 +431,6 @@ public:
         }
     }
 
-    static void DrawFooterTooltip(Gdiplus::Graphics& g, const RECT& windowRc, const RECT& anchor,
-                                  const std::wstring& title, const std::wstring& description) {
-        const float maxTextW = 300.0f;
-        const float padX = 14.0f;
-        const float padY = 10.0f;
-
-        Gdiplus::StringFormat wrapFormat;
-        wrapFormat.SetAlignment(Gdiplus::StringAlignmentNear);
-        wrapFormat.SetLineAlignment(Gdiplus::StringAlignmentNear);
-
-        Gdiplus::RectF measureRect(0.0f, 0.0f, maxTextW, 1000.0f);
-        Gdiplus::RectF titleBounds(0, 0, 0, 0);
-        Gdiplus::RectF descBounds(0, 0, 0, 0);
-
-        g.MeasureString(title.c_str(), -1, g_pTooltipBoldFont, measureRect, &wrapFormat, &titleBounds);
-        g.MeasureString(description.c_str(), -1, g_pTooltipFont, measureRect, &wrapFormat, &descBounds);
-
-        float contentW = (std::max)(titleBounds.Width, descBounds.Width);
-        float cardW = (std::max)(200.0f, contentW + padX * 2.0f);
-        cardW = (std::min)(cardW, maxTextW + padX * 2.0f);
-        float cardH = padY * 2.0f + titleBounds.Height + 6.0f + descBounds.Height;
-
-        float cardX = (float)anchor.right - cardW;
-        cardX = (std::max)(24.0f, (std::min)((float)windowRc.right - 24.0f - cardW, cardX));
-        float cardY = (float)anchor.top - cardH - 10.0f;
-
-        Gdiplus::RectF cardRect(cardX, cardY, cardW, cardH);
-
-        for (int s = 3; s >= 1; --s) {
-            Gdiplus::GraphicsPath shadowPath;
-            Gdiplus::RectF shadowRectF = cardRect;
-            shadowRectF.Offset(0.0f, (float)s * 1.5f);
-            shadowRectF.Inflate((float)s * 1.2f, (float)s * 1.2f);
-            AddRoundedRectToPath(shadowPath, shadowRectF, 8.0f + (float)s * 1.5f);
-            Gdiplus::SolidBrush shadowBrush(Config::IsDarkMode() ? Gdiplus::Color(28, 0, 0, 0) : Gdiplus::Color(16, 0, 0, 0));
-            g.FillPath(&shadowBrush, &shadowPath);
-        }
-
-        Gdiplus::GraphicsPath cardPath;
-        AddRoundedRectToPath(cardPath, cardRect, 8.0f);
-        Gdiplus::SolidBrush cardBg(GetCardBgColor());
-        Gdiplus::Pen cardBorder(GetBorderColor(), 1.0f);
-        g.FillPath(&cardBg, &cardPath);
-        g.DrawPath(&cardBorder, &cardPath);
-
-        Gdiplus::SolidBrush titleBrush(GetTextPrimaryColor());
-        Gdiplus::SolidBrush descBrush(GetTextSecondaryColor());
-
-        Gdiplus::RectF titleRect(cardX + padX, cardY + padY, cardW - padX * 2.0f, titleBounds.Height);
-        Gdiplus::RectF descRect(cardX + padX, titleRect.Y + titleBounds.Height + 6.0f, cardW - padX * 2.0f, descBounds.Height);
-
-        g.DrawString(title.c_str(), -1, g_pTooltipBoldFont, titleRect, &wrapFormat, &titleBrush);
-        g.DrawString(description.c_str(), -1, g_pTooltipFont, descRect, &wrapFormat, &descBrush);
-    }
-
     static void DrawEmptyCard(Gdiplus::Graphics& g, const RECT& rc) {
         Gdiplus::RectF emptyCard(48.0f, 170.0f, (float)rc.right - 96.0f, 180.0f);
         Gdiplus::GraphicsPath emptyPath;

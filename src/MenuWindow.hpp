@@ -561,6 +561,9 @@ public:
                             RecalculateFooterLayout(rc);
                             InvalidateRect(hwnd, nullptr, FALSE);
                         }
+                    } else if (cmd == ID_ABOUT_PSS) {
+                        MenuInteraction::PromptPssInfoDialog(hwnd);
+                        return 0;
                     } else if (cmd == ID_FOOTER_REMOVE) {
                         if (footerIdx >= 0) {
                             Config::RemoveFooterButton((size_t)footerIdx);
@@ -891,19 +894,8 @@ public:
                 MenuRenderer::DrawFooterBar(g, rc,
                                             Config::g_footerButtons, g_footerButtonRects,
                                             g_footerHoverIndex,
-                                            hasSearch, (hasSearch ? searchCount : (int)g_displayItems.size()), hoveredPath);
-
-                if (!MenuInteraction::g_isPowerMenuOpen &&
-                    g_footerHoverIndex >= 0 && g_footerHoverIndex < (int)Config::g_footerButtons.size() &&
-                    g_footerHoverIndex < (int)g_footerButtonRects.size()) {
-                    const auto& hoveredBtn = Config::g_footerButtons[g_footerHoverIndex];
-                    if (_wcsicmp(hoveredBtn.id.c_str(), L"pss") == 0) {
-                        std::wstring pssDesc = Config::IsRussian()
-                            ? L"Запускает универсальный набор инструментов PowerShell для развёртывания и настройки программ в Windows."
-                            : L"Launches an all-in-one PowerShell toolkit for Windows software deployment and configuration.";
-                        MenuRenderer::DrawFooterTooltip(g, rc, g_footerButtonRects[g_footerHoverIndex], L"PSS", pssDesc);
-                    }
-                }
+                                            hasSearch, (hasSearch ? searchCount : (int)g_displayItems.size()),
+                                            hoveredPath);
 
                 if (MenuInteraction::g_isPowerMenuOpen) {
                     g_powerFlyoutRect = { rc.right - 236, footerY - 168, rc.right - 24, footerY - 4 };

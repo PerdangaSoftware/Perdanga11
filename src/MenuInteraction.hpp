@@ -18,6 +18,7 @@
 #include "Config.hpp"
 #include "AppIndexer.hpp"
 #include "Hooks.hpp"
+#include "resource.h"
 
 #define ID_MENU_PIN_ACTION 3000
 #define ID_MENU_RUN_ADMIN 3001
@@ -37,6 +38,7 @@
 
 #define ID_FOOTER_ADD          6700
 #define ID_FOOTER_REMOVE       6701
+#define ID_ABOUT_PSS           6702
 #define ID_FOOTER_TOGGLE_BASE  6710
 
 class MenuInteraction {
@@ -757,6 +759,8 @@ public:
 
         const wchar_t* addText = Config::IsRussian() ? L"+ \x0414\x043E\x0431\x0430\x0432\x0438\x0442\x044C \x043A\x043D\x043E\x043F\x043A\x0443..." : L"+ Add Button...";
         AppendMenuW(hMenu, MF_STRING, ID_FOOTER_ADD, addText);
+        const wchar_t* aboutText = Config::IsRussian() ? L"\x0427\x0442\x043E \x0442\x0430\x043A\x043E\x0435 PSS?..." : L"What is PSS?...";
+        AppendMenuW(hMenu, MF_STRING, ID_ABOUT_PSS, aboutText);
         AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
 
         for (size_t i = 0; i < Config::g_footerButtons.size(); ++i) {
@@ -1032,5 +1036,231 @@ public:
             return true;
         }
         return false;
+    }
+
+    static void PromptPssInfoDialog(HWND hParent) {
+        g_isModalDialogOpen = true;
+
+        struct DlgState {
+            HBRUSH hbrBg = nullptr;
+            HBRUSH hbrEdit = nullptr;
+            COLORREF clrBg = 0;
+            COLORREF clrText = 0;
+            COLORREF clrBorder = 0;
+            HFONT hFontMain = nullptr;
+            HFONT hFontBold = nullptr;
+            HICON hIcon = nullptr;
+        };
+
+        DlgState state;
+
+        bool isDark = Config::IsDarkMode();
+        state.clrBg = isDark ? RGB(32, 32, 32) : RGB(243, 243, 246);
+        state.clrText = isDark ? RGB(255, 255, 255) : RGB(25, 25, 25);
+        state.clrBorder = isDark ? RGB(60, 60, 60) : RGB(200, 200, 200);
+
+        state.hbrBg = CreateSolidBrush(state.clrBg);
+        state.hbrEdit = CreateSolidBrush(isDark ? RGB(42, 42, 42) : RGB(255, 255, 255));
+
+        state.hFontMain = CreateFontW(16, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+            DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI Variable Text");
+
+        state.hFontBold = CreateFontW(17, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+            DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI Variable Display");
+
+        static bool s_classRegistered = false;
+        if (!s_classRegistered) {
+            WNDCLASSEXW wc = { sizeof(WNDCLASSEXW) };
+            wc.lpfnWndProc = [](HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) -> LRESULT {
+                DlgState* pState = (DlgState*)GetWindowLongPtrW(hWnd, GWLP_USERDATA);
+                switch (msg) {
+                    case WM_CREATE: {
+                        CREATESTRUCTW* cs = (CREATESTRUCTW*)lParam;
+                        pState = (DlgState*)cs->lpCreateParams;
+                        SetWindowLongPtrW(hWnd, GWLP_USERDATA, (LONG_PTR)pState);
+
+                        pState->hIcon = (HICON)LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_PSS_ICON),
+                            IMAGE_ICON, 48, 48, LR_DEFAULTCOLOR);
+                        HWND hIconStatic = CreateWindowExW(0, L"STATIC", nullptr,
+                            WS_CHILD | WS_VISIBLE | SS_ICON, 24, 20, 48, 48, hWnd, nullptr, nullptr, nullptr);
+                        if (pState->hIcon) {
+                            SendMessageW(hIconStatic, STM_SETICON, (WPARAM)pState->hIcon, 0);
+                        }
+
+                        const wchar_t* titleText = L"Perdanga Software Solutions";
+                        HWND hTitle = CreateWindowExW(0, L"STATIC", titleText,
+                            WS_CHILD | WS_VISIBLE | SS_LEFT, 84, 22, 352, 24, hWnd, nullptr, nullptr, nullptr);
+                        SendMessageW(hTitle, WM_SETFONT, (WPARAM)pState->hFontBold, TRUE);
+
+                        const wchar_t* subtitleText = Config::IsRussian()
+                            ? L"\x0423\x043D\x0438\x0432\x0435\x0440\x0441\x0430\x043B\x044C\x043D\x044B\x0439 \x043D\x0430\x0431\x043E\x0440 \x0438\x043D\x0441\x0442\x0440\x0443\x043C\x0435\x043D\x0442\x043E\x0432 PowerShell \x0434\x043B\x044F \x0440\x0430\x0437\x0432\x0451\x0440\x0442\x044B\x0432\x0430\x043D\x0438\x044F \x0438 \x043D\x0430\x0441\x0442\x0440\x043E\x0439\x043A\x0438 \x043F\x0440\x043E\x0433\x0440\x0430\x043C\x043C \x0432 Windows."
+                            : L"An all-in-one PowerShell toolkit for Windows software deployment and configuration.";
+                        HWND hSub = CreateWindowExW(0, L"STATIC", subtitleText,
+                            WS_CHILD | WS_VISIBLE | SS_LEFT, 84, 48, 352, 40, hWnd, nullptr, nullptr, nullptr);
+                        SendMessageW(hSub, WM_SETFONT, (WPARAM)pState->hFontMain, TRUE);
+
+                        const wchar_t* bulletsText = Config::IsRussian()
+                            ? L"\x2022 \x0423\x0441\x0442\x0430\x043D\x043E\x0432\x043A\x0430, \x043E\x0431\x043D\x043E\x0432\x043B\x0435\x043D\x0438\x0435 \x0438 \x0443\x0434\x0430\x043B\x0435\x043D\x0438\x0435 \x043F\x0440\x043E\x0433\x0440\x0430\x043C\x043C (Winget / Chocolatey)\n"
+                              L"\x2022 Zapret Manager \x2014 \x043E\x0431\x0445\x043E\x0434 DPI \x0434\x043B\x044F Discord \x0438 YouTube\n"
+                              L"\x2022 \x041E\x0447\x0438\x0441\x0442\x043A\x0430 \x0441\x0438\x0441\x0442\x0435\x043C\x044B, \x0442\x0432\x0438\x043A\x0438, debloat \x0438 \x043E\x0431\x043D\x043E\x0432\x043B\x0435\x043D\x0438\x044F Windows\n"
+                              L"\x2022 \x0410\x043A\x0442\x0438\x0432\x0430\x0446\x0438\x044F Windows \x0438 Spotify, \x0434\x0440\x0430\x0439\x0432\x0435\x0440\x044B, \x0441\x0432\x0435\x0434\x0435\x043D\x0438\x044F \x043E \x0441\x0438\x0441\x0442\x0435\x043C\x0435\n"
+                              L"\x2022 \x0417\x0430\x0433\x0440\x0443\x0437\x043E\x0447\x043D\x044B\x0435 USB \x0438 autounattend.xml"
+                            : L"\x2022 Install, update, and uninstall apps (Winget / Chocolatey)\n"
+                              L"\x2022 Zapret Manager \x2014 DPI bypass for Discord and YouTube\n"
+                              L"\x2022 System cleanup, tweaks, debloat, and Windows updates\n"
+                              L"\x2022 Windows and Spotify activation, drivers, system info\n"
+                              L"\x2022 Bootable USB and autounattend.xml";
+                        HWND hBullets = CreateWindowExW(0, L"STATIC", bulletsText,
+                            WS_CHILD | WS_VISIBLE | SS_LEFT, 24, 102, 412, 120, hWnd, nullptr, nullptr, nullptr);
+                        SendMessageW(hBullets, WM_SETFONT, (WPARAM)pState->hFontMain, TRUE);
+
+                        const wchar_t* openText = Config::IsRussian() ? L"\x041E\x0442\x043A\x0440\x044B\x0442\x044C GitLab" : L"Open GitLab";
+                        const wchar_t* closeText = Config::IsRussian() ? L"\x0417\x0430\x043A\x0440\x044B\x0442\x044C" : L"Close";
+
+                        CreateWindowExW(0, L"BUTTON", openText, WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 178, 232, 150, 30, hWnd, (HMENU)IDOK, nullptr, nullptr);
+                        CreateWindowExW(0, L"BUTTON", closeText, WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 336, 232, 100, 30, hWnd, (HMENU)IDCANCEL, nullptr, nullptr);
+                        return 0;
+                    }
+                    case WM_ERASEBKGND: {
+                        HDC hdc = (HDC)wParam;
+                        RECT rc;
+                        GetClientRect(hWnd, &rc);
+                        FillRect(hdc, &rc, pState->hbrBg);
+                        return 1;
+                    }
+                    case WM_CTLCOLORSTATIC: {
+                        HDC hdc = (HDC)wParam;
+                        SetTextColor(hdc, pState->clrText);
+                        SetBkColor(hdc, pState->clrBg);
+                        return (LRESULT)pState->hbrBg;
+                    }
+                    case WM_DRAWITEM: {
+                        DRAWITEMSTRUCT* dis = (DRAWITEMSTRUCT*)lParam;
+                        HDC hdc = dis->hDC;
+                        RECT rc = dis->rcItem;
+
+                        if (dis->CtlID == IDOK) {
+                            bool isDown = (dis->itemState & ODS_SELECTED);
+                            HBRUSH hBr = CreateSolidBrush(isDown ? RGB(0, 90, 170) : RGB(0, 103, 192));
+                            HPEN hPen = CreatePen(PS_SOLID, 1, RGB(0, 120, 215));
+                            HGDIOBJ oldBr = SelectObject(hdc, hBr);
+                            HGDIOBJ oldPen = SelectObject(hdc, hPen);
+                            RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, 8, 8);
+                            SelectObject(hdc, oldBr);
+                            SelectObject(hdc, oldPen);
+                            DeleteObject(hBr);
+                            DeleteObject(hPen);
+
+                            SetTextColor(hdc, RGB(255, 255, 255));
+                            SetBkMode(hdc, TRANSPARENT);
+                            SelectObject(hdc, pState->hFontBold);
+                            const wchar_t* str = Config::IsRussian() ? L"\x041E\x0442\x043A\x0440\x044B\x0442\x044C GitLab" : L"Open GitLab";
+                            DrawTextW(hdc, str, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                            return TRUE;
+                        }
+
+                        if (dis->CtlID == IDCANCEL) {
+                            bool isDown = (dis->itemState & ODS_SELECTED);
+                            HBRUSH hBr = CreateSolidBrush(isDown ? RGB(60, 60, 60) : (Config::IsDarkMode() ? RGB(45, 45, 45) : RGB(225, 225, 225)));
+                            HPEN hPen = CreatePen(PS_SOLID, 1, pState->clrBorder);
+                            HGDIOBJ oldBr = SelectObject(hdc, hBr);
+                            HGDIOBJ oldPen = SelectObject(hdc, hPen);
+                            RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, 8, 8);
+                            SelectObject(hdc, oldBr);
+                            SelectObject(hdc, oldPen);
+                            DeleteObject(hBr);
+                            DeleteObject(hPen);
+
+                            SetTextColor(hdc, pState->clrText);
+                            SetBkMode(hdc, TRANSPARENT);
+                            SelectObject(hdc, pState->hFontMain);
+                            const wchar_t* str = Config::IsRussian() ? L"\x0417\x0430\x043A\x0440\x044B\x0442\x044C" : L"Close";
+                            DrawTextW(hdc, str, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                            return TRUE;
+                        }
+
+                        return FALSE;
+                    }
+                    case WM_COMMAND: {
+                        int id = LOWORD(wParam);
+                        if (id == IDOK) {
+                            ShellExecuteW(nullptr, L"open", L"https://gitlab.com/perdanga/perdanga-software-solutions", nullptr, nullptr, SW_SHOWNORMAL);
+                            DestroyWindow(hWnd);
+                            return 0;
+                        }
+                        if (id == IDCANCEL) {
+                            DestroyWindow(hWnd);
+                            return 0;
+                        }
+                        break;
+                    }
+                    case WM_DESTROY: {
+                        if (pState->hIcon) {
+                            DestroyIcon(pState->hIcon);
+                            pState->hIcon = nullptr;
+                        }
+                        DeleteObject(pState->hbrBg);
+                        DeleteObject(pState->hbrEdit);
+                        DeleteObject(pState->hFontMain);
+                        DeleteObject(pState->hFontBold);
+                        return 0;
+                    }
+                    case WM_CLOSE: {
+                        DestroyWindow(hWnd);
+                        return 0;
+                    }
+                }
+                return DefWindowProcW(hWnd, msg, wParam, lParam);
+            };
+            wc.hInstance = GetModuleHandle(nullptr);
+            wc.lpszClassName = L"PerdangaPssInfoDialog";
+            wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+            wc.hbrBackground = nullptr;
+            RegisterClassExW(&wc);
+            s_classRegistered = true;
+        }
+
+        int dlgW = 460;
+        int dlgH = 318;
+
+        RECT parentRect = { 0, 0, 0, 0 };
+        if (hParent) GetWindowRect(hParent, &parentRect);
+        int dlgX = parentRect.left + (parentRect.right - parentRect.left - dlgW) / 2;
+        int dlgY = parentRect.top + (parentRect.bottom - parentRect.top - dlgH) / 2;
+
+        const wchar_t* title = Config::IsRussian() ? L"PSS - \x0447\x0442\x043E \x044D\x0442\x043E?" : L"PSS - What is it?";
+        HWND hDlg = CreateWindowExW(
+            WS_EX_DLGMODALFRAME | WS_EX_TOPMOST,
+            L"PerdangaPssInfoDialog", title,
+            WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+            dlgX, dlgY, dlgW, dlgH,
+            hParent, nullptr, GetModuleHandle(nullptr), &state
+        );
+
+        BOOL bDark = isDark;
+        DwmSetWindowAttribute(hDlg, DWMWA_USE_IMMERSIVE_DARK_MODE, &bDark, sizeof(bDark));
+        DWM_WINDOW_CORNER_PREFERENCE corner = DWMWCP_ROUND;
+        DwmSetWindowAttribute(hDlg, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
+        COLORREF bdr = state.clrBorder;
+        DwmSetWindowAttribute(hDlg, DWMWA_BORDER_COLOR, &bdr, sizeof(bdr));
+
+        MSG msg;
+        while (IsWindow(hDlg)) {
+            if (!GetMessageW(&msg, nullptr, 0, 0)) {
+                PostQuitMessage((int)msg.wParam);
+                break;
+            }
+            if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
+                DestroyWindow(hDlg);
+                break;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        g_isModalDialogOpen = false;
+        if (hParent) SetForegroundWindow(hParent);
     }
 };
