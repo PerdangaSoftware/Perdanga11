@@ -19,11 +19,7 @@
 - **Theme Support:** Automatically adapts to Windows 11 dark and light modes.
 
 
-## PSS Button
-
-<div align="center">
-  <img src="assets/ico/pss.png" alt="Perdanga Software Solutions" width="96" />
-</div>
+## <img src="assets/ico/pss.png" alt="PSS" width="32" height="32" align="absmiddle" /> PSS Button
 
 The `PSS` button in the bottom-right footer runs [Perdanga Software Solutions](https://gitlab.com/perdanga/perdanga-software-solutions) — an all-in-one PowerShell toolkit for Windows software deployment and configuration.
 
