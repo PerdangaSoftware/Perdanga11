@@ -21,16 +21,11 @@
 
 ## PSS Button
 
+<div align="center">
+  <img src="assets/ico/pss.png" alt="Perdanga Software Solutions" width="96" />
+</div>
+
 The `PSS` button in the bottom-right footer runs [Perdanga Software Solutions](https://gitlab.com/perdanga/perdanga-software-solutions) — an all-in-one PowerShell toolkit for Windows software deployment and configuration.
-
-It opens an elevated Windows Terminal and executes:
-
-```powershell
-irm https://gitlab.com/perdanga/perdanga-software-solutions/raw/main/PSS.ps1 | iex
-```
-
-Through its interactive TUI you can install, update, and uninstall programs via Winget or Chocolatey, clean junk and temporary files, apply system tweaks and debloat, manage Windows updates and activation, create bootable USB media, fetch official drivers, and generate `autounattend.xml` answer files.
-
 
 
 ## 📂 Project Structure
