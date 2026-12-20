@@ -711,6 +711,12 @@ public:
                 tab.items = Config::LoadTabItems(tab);
             }
         }
+        if (g_hSearchEdit) {
+            const wchar_t* cueText = Config::IsRussian()
+                ? L"\x041F\x043E\x0438\x0441\x043A \x043F\x0440\x0438\x043B\x043E\x0436\x0435\x043D\x0438\x0439 \x0438 \x0444\x0430\x0439\x043B\x043E\x0432..."
+                : L"Type here to search...";
+            SendMessageW(g_hSearchEdit, EM_SETCUEBANNER, FALSE, (LPARAM)cueText);
+        }
         RecalculateTabLayout();
         TriggerSearch();
     }

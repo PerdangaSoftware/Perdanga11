@@ -374,7 +374,7 @@ public:
         wchar_t filePath[MAX_PATH] = { 0 };
         OPENFILENAMEW ofn = { sizeof(OPENFILENAMEW) };
         ofn.hwndOwner = hWnd;
-        ofn.lpstrFilter = Config::IsRussian() ? L"\x041F\x043E\x0438\x0441\x043A \x043F\x0440\x043E\x0433\x0440\x0430\x043C\x043C \x0438 \x0444\x0430\x0439\x043B\x043E\x0432 (*.*)\0*.*\0" : L"Applications & Files (*.*)\0*.*\0";
+        ofn.lpstrFilter = Config::IsRussian() ? L"\x041F\x0440\x043E\x0433\x0440\x0430\x043C\x043C\x044B \x0438 \x0444\x0430\x0439\x043B\x044B (*.*)\0*.*\0" : L"Applications & Files (*.*)\0*.*\0";
         ofn.lpstrFile = filePath;
         ofn.nMaxFile = MAX_PATH;
         ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_EXPLORER;
@@ -669,7 +669,7 @@ public:
             if (activeTab.id == L"pinned") {
                 activeLabel = isPinnedInActive
                     ? (Config::IsRussian() ? L"\x041E\x0442\x043A\x0440\x0435\x043F\x0438\x0442\x044C \x043E\x0442 \x043D\x0430\x0447\x0430\x043B\x044C\x043D\x043E\x0433\x043E \x044D\x043A\x0440\x0430\x043D\x0430" : L"Unpin from Start")
-                    : (Config::IsRussian() ? L"\x0417\x0430\x043A\x0440\x0435\x043F\x0438\x0442\x044C \x043D\x0430 \x043D\x0430\x0447\x0430\x043B\x044C\x043D\x043E\x0433\x043E \x044D\x043A\x0440\x0430\x043D\x0435" : L"Pin to Start");
+                    : (Config::IsRussian() ? L"\x0417\x0430\x043A\x0440\x0435\x043F\x0438\x0442\x044C \x043D\x0430 \x043D\x0430\x0447\x0430\x043B\x044C\x043D\x043E\x043C \x044D\x043A\x0440\x0430\x043D\x0435" : L"Pin to Start");
             } else {
                 std::wstring tabName = Config::GetTabDisplayName(activeTab);
                 activeLabel = isPinnedInActive
