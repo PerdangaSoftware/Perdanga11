@@ -143,11 +143,7 @@ public:
         }
         if (!EndsWithExe(job.target)) return false;
 
-        wchar_t expanded[MAX_PATH] = { 0 };
-        std::wstring exePath = job.target;
-        if (ExpandEnvironmentStringsW(job.target.c_str(), expanded, MAX_PATH)) {
-            exePath = expanded;
-        }
+        std::wstring exePath = Config::ExpandEnvPath(job.target);
 
         std::wstring cmdLine = L"\"" + exePath + L"\"";
         if (!job.arguments.empty()) {
@@ -285,8 +281,34 @@ public:
         EnqueueLaunch(std::move(job));
     }
 
+    static bool RequiresRemoteAdminConfirmation(const std::wstring& command, bool isAdmin) {
+        if (!isAdmin || command.empty()) return false;
+        std::wstring lower = Config::ToLower(command);
+        bool hasRemote = (lower.find(L"http://") != std::wstring::npos ||
+                          lower.find(L"https://") != std::wstring::npos ||
+                          lower.find(L"irm ") != std::wstring::npos ||
+                          lower.find(L"iwr ") != std::wstring::npos ||
+                          lower.find(L"invoke-webrequest") != std::wstring::npos ||
+                          lower.find(L"downloadstring") != std::wstring::npos);
+        bool hasExec = (lower.find(L"iex") != std::wstring::npos ||
+                        lower.find(L"invoke-expression") != std::wstring::npos ||
+                        lower.find(L"powershell") != std::wstring::npos ||
+                        lower.find(L"pwsh") != std::wstring::npos);
+        return hasRemote && hasExec;
+    }
+
     static void ExecuteFooterButton(const Config::FooterButton& button) {
         if (button.command.empty()) return;
+
+        if (RequiresRemoteAdminConfirmation(button.command, button.isAdmin)) {
+            g_isModalDialogOpen = true;
+            std::wstring prompt = Config::IsRussian()
+                ? (L"\x0417\x0430\x043F\x0443\x0441\x0442\x0438\x0442\x044C \x0443\x0434\x0430\x043B\x0451\x043D\x043D\x044B\x0439 \x0441\x043A\x0440\x0438\x043F\x0442 \x043E\x0442 \x0438\x043C\x0435\x043D\x0438 \x0430\x0434\x043C\x0438\x043D\x0438\x0441\x0442\x0440\x0430\x0442\x043E\x0440\x0430?\n\n" + button.command)
+                : (L"Run this remote script as Administrator?\n\n" + button.command);
+            int res = MessageBoxW(nullptr, prompt.c_str(), L"Perdanga11", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_TOPMOST);
+            g_isModalDialogOpen = false;
+            if (res != IDYES) return;
+        }
 
         std::wstring cmd = button.command;
         size_t first = cmd.find_first_not_of(L" \t");
@@ -406,6 +428,64 @@ public:
         return ok;
     }
 
+    static void DrawDialogButton(DRAWITEMSTRUCT* dis, HFONT font, COLORREF bg, COLORREF border, COLORREF text, const wchar_t* label) {
+        HDC hdc = dis->hDC;
+        RECT rc = dis->rcItem;
+        HBRUSH hBr = CreateSolidBrush(bg);
+        HPEN hPen = CreatePen(PS_SOLID, 1, border);
+        HGDIOBJ oldBr = SelectObject(hdc, hBr);
+        HGDIOBJ oldPen = SelectObject(hdc, hPen);
+        RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, 8, 8);
+        SelectObject(hdc, oldBr);
+        SelectObject(hdc, oldPen);
+        DeleteObject(hBr);
+        DeleteObject(hPen);
+
+        SetTextColor(hdc, text);
+        SetBkMode(hdc, TRANSPARENT);
+        HGDIOBJ oldFont = SelectObject(hdc, font);
+        DrawTextW(hdc, label, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        SelectObject(hdc, oldFont);
+    }
+
+    static void RunModalDialog(HWND hDlg, HWND hParent, bool isDark, COLORREF borderColor, bool submitOnEnter) {
+        if (!hDlg) return;
+        BOOL bDark = isDark;
+        DwmSetWindowAttribute(hDlg, DWMWA_USE_IMMERSIVE_DARK_MODE, &bDark, sizeof(bDark));
+        DWM_WINDOW_CORNER_PREFERENCE corner = DWMWCP_ROUND;
+        DwmSetWindowAttribute(hDlg, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
+        DwmSetWindowAttribute(hDlg, DWMWA_BORDER_COLOR, &borderColor, sizeof(borderColor));
+
+        if (hParent) EnableWindow(hParent, FALSE);
+
+        MSG msg;
+        while (IsWindow(hDlg)) {
+            BOOL gm = GetMessageW(&msg, nullptr, 0, 0);
+            if (gm <= 0) {
+                DestroyWindow(hDlg);
+                if (gm == 0) PostQuitMessage((int)msg.wParam);
+                break;
+            }
+            if (msg.message == WM_KEYDOWN && (msg.hwnd == hDlg || IsChild(hDlg, msg.hwnd))) {
+                if (msg.wParam == VK_ESCAPE) {
+                    DestroyWindow(hDlg);
+                    break;
+                }
+                if (submitOnEnter && msg.wParam == VK_RETURN) {
+                    SendMessageW(hDlg, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+                    continue;
+                }
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        if (hParent) {
+            EnableWindow(hParent, TRUE);
+            SetForegroundWindow(hParent);
+        }
+    }
+
     static bool PromptTabNameDialog(HWND hParent, const wchar_t* title, std::wstring& inOutName) {
         g_isModalDialogOpen = true;
 
@@ -495,49 +575,18 @@ public:
                     }
                     case WM_DRAWITEM: {
                         DRAWITEMSTRUCT* dis = (DRAWITEMSTRUCT*)lParam;
-                        HDC hdc = dis->hDC;
-                        RECT rc = dis->rcItem;
-
+                        bool isDown = (dis->itemState & ODS_SELECTED) != 0;
                         if (dis->CtlID == IDOK) {
-                            bool isDown = (dis->itemState & ODS_SELECTED);
-                            HBRUSH hBr = CreateSolidBrush(isDown ? RGB(0, 90, 170) : RGB(0, 103, 192));
-                            HPEN hPen = CreatePen(PS_SOLID, 1, RGB(0, 120, 215));
-                            HGDIOBJ oldBr = SelectObject(hdc, hBr);
-                            HGDIOBJ oldPen = SelectObject(hdc, hPen);
-                            RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, 8, 8);
-                            SelectObject(hdc, oldBr);
-                            SelectObject(hdc, oldPen);
-                            DeleteObject(hBr);
-                            DeleteObject(hPen);
-
-                            SetTextColor(hdc, RGB(255, 255, 255));
-                            SetBkMode(hdc, TRANSPARENT);
-                            SelectObject(hdc, pState->hFontBold);
                             const wchar_t* str = Config::IsRussian() ? L"\x0421\x043E\x0445\x0440\x0430\x043D\x0438\x0442\x044C" : L"Save";
-                            DrawTextW(hdc, str, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                            DrawDialogButton(dis, pState->hFontBold, isDown ? RGB(0, 90, 170) : RGB(0, 103, 192), RGB(0, 120, 215), RGB(255, 255, 255), str);
                             return TRUE;
                         }
-
                         if (dis->CtlID == IDCANCEL) {
-                            bool isDown = (dis->itemState & ODS_SELECTED);
-                            HBRUSH hBr = CreateSolidBrush(isDown ? RGB(60, 60, 60) : (Config::IsDarkMode() ? RGB(45, 45, 45) : RGB(225, 225, 225)));
-                            HPEN hPen = CreatePen(PS_SOLID, 1, pState->clrBorder);
-                            HGDIOBJ oldBr = SelectObject(hdc, hBr);
-                            HGDIOBJ oldPen = SelectObject(hdc, hPen);
-                            RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, 8, 8);
-                            SelectObject(hdc, oldBr);
-                            SelectObject(hdc, oldPen);
-                            DeleteObject(hBr);
-                            DeleteObject(hPen);
-
-                            SetTextColor(hdc, pState->clrText);
-                            SetBkMode(hdc, TRANSPARENT);
-                            SelectObject(hdc, pState->hFontMain);
                             const wchar_t* str = Config::IsRussian() ? L"\x041E\x0442\x043C\x0435\x043D\x0430" : L"Cancel";
-                            DrawTextW(hdc, str, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                            COLORREF bg = isDown ? RGB(60, 60, 60) : (Config::IsDarkMode() ? RGB(45, 45, 45) : RGB(225, 225, 225));
+                            DrawDialogButton(dis, pState->hFontMain, bg, pState->clrBorder, pState->clrText, str);
                             return TRUE;
                         }
-
                         return FALSE;
                     }
                     case WM_COMMAND: {
@@ -596,29 +645,8 @@ public:
             hParent, nullptr, GetModuleHandle(nullptr), &state
         );
 
-        BOOL bDark = isDark;
-        DwmSetWindowAttribute(hDlg, DWMWA_USE_IMMERSIVE_DARK_MODE, &bDark, sizeof(bDark));
-        DWM_WINDOW_CORNER_PREFERENCE corner = DWMWCP_ROUND;
-        DwmSetWindowAttribute(hDlg, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
-        COLORREF bdr = state.clrBorder;
-        DwmSetWindowAttribute(hDlg, DWMWA_BORDER_COLOR, &bdr, sizeof(bdr));
-
-        MSG msg;
-        while (IsWindow(hDlg)) {
-            if (!GetMessageW(&msg, nullptr, 0, 0)) {
-                PostQuitMessage((int)msg.wParam);
-                break;
-            }
-            if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
-                DestroyWindow(hDlg);
-                break;
-            }
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-
+        RunModalDialog(hDlg, hParent, isDark, state.clrBorder, true);
         g_isModalDialogOpen = false;
-        SetForegroundWindow(hParent);
 
         if (state.accepted) {
             inOutName = state.name;
@@ -898,49 +926,18 @@ public:
                     }
                     case WM_DRAWITEM: {
                         DRAWITEMSTRUCT* dis = (DRAWITEMSTRUCT*)lParam;
-                        HDC hdc = dis->hDC;
-                        RECT rc = dis->rcItem;
-
+                        bool isDown = (dis->itemState & ODS_SELECTED) != 0;
                         if (dis->CtlID == IDOK) {
-                            bool isDown = (dis->itemState & ODS_SELECTED);
-                            HBRUSH hBr = CreateSolidBrush(isDown ? RGB(0, 90, 170) : RGB(0, 103, 192));
-                            HPEN hPen = CreatePen(PS_SOLID, 1, RGB(0, 120, 215));
-                            HGDIOBJ oldBr = SelectObject(hdc, hBr);
-                            HGDIOBJ oldPen = SelectObject(hdc, hPen);
-                            RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, 8, 8);
-                            SelectObject(hdc, oldBr);
-                            SelectObject(hdc, oldPen);
-                            DeleteObject(hBr);
-                            DeleteObject(hPen);
-
-                            SetTextColor(hdc, RGB(255, 255, 255));
-                            SetBkMode(hdc, TRANSPARENT);
-                            SelectObject(hdc, pState->hFontBold);
                             const wchar_t* str = Config::IsRussian() ? L"\x0421\x043E\x0445\x0440\x0430\x043D\x0438\x0442\x044C" : L"Save";
-                            DrawTextW(hdc, str, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                            DrawDialogButton(dis, pState->hFontBold, isDown ? RGB(0, 90, 170) : RGB(0, 103, 192), RGB(0, 120, 215), RGB(255, 255, 255), str);
                             return TRUE;
                         }
-
                         if (dis->CtlID == IDCANCEL) {
-                            bool isDown = (dis->itemState & ODS_SELECTED);
-                            HBRUSH hBr = CreateSolidBrush(isDown ? RGB(60, 60, 60) : (Config::IsDarkMode() ? RGB(45, 45, 45) : RGB(225, 225, 225)));
-                            HPEN hPen = CreatePen(PS_SOLID, 1, pState->clrBorder);
-                            HGDIOBJ oldBr = SelectObject(hdc, hBr);
-                            HGDIOBJ oldPen = SelectObject(hdc, hPen);
-                            RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, 8, 8);
-                            SelectObject(hdc, oldBr);
-                            SelectObject(hdc, oldPen);
-                            DeleteObject(hBr);
-                            DeleteObject(hPen);
-
-                            SetTextColor(hdc, pState->clrText);
-                            SetBkMode(hdc, TRANSPARENT);
-                            SelectObject(hdc, pState->hFontMain);
                             const wchar_t* str = Config::IsRussian() ? L"\x041E\x0442\x043C\x0435\x043D\x0430" : L"Cancel";
-                            DrawTextW(hdc, str, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                            COLORREF bg = isDown ? RGB(60, 60, 60) : (Config::IsDarkMode() ? RGB(45, 45, 45) : RGB(225, 225, 225));
+                            DrawDialogButton(dis, pState->hFontMain, bg, pState->clrBorder, pState->clrText, str);
                             return TRUE;
                         }
-
                         return FALSE;
                     }
                     case WM_COMMAND: {
@@ -1004,29 +1001,8 @@ public:
             hParent, nullptr, GetModuleHandle(nullptr), &state
         );
 
-        BOOL bDark = isDark;
-        DwmSetWindowAttribute(hDlg, DWMWA_USE_IMMERSIVE_DARK_MODE, &bDark, sizeof(bDark));
-        DWM_WINDOW_CORNER_PREFERENCE corner = DWMWCP_ROUND;
-        DwmSetWindowAttribute(hDlg, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
-        COLORREF bdr = state.clrBorder;
-        DwmSetWindowAttribute(hDlg, DWMWA_BORDER_COLOR, &bdr, sizeof(bdr));
-
-        MSG msg;
-        while (IsWindow(hDlg)) {
-            if (!GetMessageW(&msg, nullptr, 0, 0)) {
-                PostQuitMessage((int)msg.wParam);
-                break;
-            }
-            if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
-                DestroyWindow(hDlg);
-                break;
-            }
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-
+        RunModalDialog(hDlg, hParent, isDark, state.clrBorder, true);
         g_isModalDialogOpen = false;
-        if (hParent) SetForegroundWindow(hParent);
 
         if (state.accepted) {
             inOutLabel = state.label;
@@ -1138,49 +1114,18 @@ public:
                     }
                     case WM_DRAWITEM: {
                         DRAWITEMSTRUCT* dis = (DRAWITEMSTRUCT*)lParam;
-                        HDC hdc = dis->hDC;
-                        RECT rc = dis->rcItem;
-
+                        bool isDown = (dis->itemState & ODS_SELECTED) != 0;
                         if (dis->CtlID == IDOK) {
-                            bool isDown = (dis->itemState & ODS_SELECTED);
-                            HBRUSH hBr = CreateSolidBrush(isDown ? RGB(0, 90, 170) : RGB(0, 103, 192));
-                            HPEN hPen = CreatePen(PS_SOLID, 1, RGB(0, 120, 215));
-                            HGDIOBJ oldBr = SelectObject(hdc, hBr);
-                            HGDIOBJ oldPen = SelectObject(hdc, hPen);
-                            RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, 8, 8);
-                            SelectObject(hdc, oldBr);
-                            SelectObject(hdc, oldPen);
-                            DeleteObject(hBr);
-                            DeleteObject(hPen);
-
-                            SetTextColor(hdc, RGB(255, 255, 255));
-                            SetBkMode(hdc, TRANSPARENT);
-                            SelectObject(hdc, pState->hFontBold);
                             const wchar_t* str = Config::IsRussian() ? L"\x041E\x0442\x043A\x0440\x044B\x0442\x044C GitLab" : L"Open GitLab";
-                            DrawTextW(hdc, str, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                            DrawDialogButton(dis, pState->hFontBold, isDown ? RGB(0, 90, 170) : RGB(0, 103, 192), RGB(0, 120, 215), RGB(255, 255, 255), str);
                             return TRUE;
                         }
-
                         if (dis->CtlID == IDCANCEL) {
-                            bool isDown = (dis->itemState & ODS_SELECTED);
-                            HBRUSH hBr = CreateSolidBrush(isDown ? RGB(60, 60, 60) : (Config::IsDarkMode() ? RGB(45, 45, 45) : RGB(225, 225, 225)));
-                            HPEN hPen = CreatePen(PS_SOLID, 1, pState->clrBorder);
-                            HGDIOBJ oldBr = SelectObject(hdc, hBr);
-                            HGDIOBJ oldPen = SelectObject(hdc, hPen);
-                            RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, 8, 8);
-                            SelectObject(hdc, oldBr);
-                            SelectObject(hdc, oldPen);
-                            DeleteObject(hBr);
-                            DeleteObject(hPen);
-
-                            SetTextColor(hdc, pState->clrText);
-                            SetBkMode(hdc, TRANSPARENT);
-                            SelectObject(hdc, pState->hFontMain);
                             const wchar_t* str = Config::IsRussian() ? L"\x0417\x0430\x043A\x0440\x044B\x0442\x044C" : L"Close";
-                            DrawTextW(hdc, str, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                            COLORREF bg = isDown ? RGB(60, 60, 60) : (Config::IsDarkMode() ? RGB(45, 45, 45) : RGB(225, 225, 225));
+                            DrawDialogButton(dis, pState->hFontMain, bg, pState->clrBorder, pState->clrText, str);
                             return TRUE;
                         }
-
                         return FALSE;
                     }
                     case WM_COMMAND: {
@@ -1239,28 +1184,7 @@ public:
             hParent, nullptr, GetModuleHandle(nullptr), &state
         );
 
-        BOOL bDark = isDark;
-        DwmSetWindowAttribute(hDlg, DWMWA_USE_IMMERSIVE_DARK_MODE, &bDark, sizeof(bDark));
-        DWM_WINDOW_CORNER_PREFERENCE corner = DWMWCP_ROUND;
-        DwmSetWindowAttribute(hDlg, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
-        COLORREF bdr = state.clrBorder;
-        DwmSetWindowAttribute(hDlg, DWMWA_BORDER_COLOR, &bdr, sizeof(bdr));
-
-        MSG msg;
-        while (IsWindow(hDlg)) {
-            if (!GetMessageW(&msg, nullptr, 0, 0)) {
-                PostQuitMessage((int)msg.wParam);
-                break;
-            }
-            if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
-                DestroyWindow(hDlg);
-                break;
-            }
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-
+        RunModalDialog(hDlg, hParent, isDark, state.clrBorder, false);
         g_isModalDialogOpen = false;
-        if (hParent) SetForegroundWindow(hParent);
     }
 };

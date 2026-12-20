@@ -12,6 +12,7 @@
 #include <unordered_map>
 #include <thread>
 #include <mutex>
+#include <atomic>
 #include <memory>
 
 #define WM_APP_INDEX_READY      (WM_USER + 4)
@@ -69,6 +70,17 @@ struct SearchPayload {
     std::vector<SearchResultEntry> results;
 };
 
+struct ScopedComInit {
+    bool initialized = false;
+    explicit ScopedComInit(DWORD coInit = COINIT_APARTMENTTHREADED) {
+        HRESULT hr = CoInitializeEx(nullptr, coInit);
+        initialized = (hr == S_OK || hr == S_FALSE);
+    }
+    ~ScopedComInit() {
+        if (initialized) CoUninitialize();
+    }
+};
+
 struct IndexSnapshot {
     std::vector<AppItem> installedApps;
     std::vector<AppItem> frequentFolders;
@@ -79,21 +91,23 @@ struct IndexSnapshot {
 class FastChar {
 public:
     static inline wchar_t s_lowerTable[65536];
-    static inline bool s_initialized = false;
+    static inline std::atomic<bool> s_initialized{ false };
+    static inline std::once_flag s_initFlag;
 
     static void EnsureInit() {
-        if (!s_initialized) {
+        if (s_initialized.load(std::memory_order_acquire)) return;
+        std::call_once(s_initFlag, []() {
             for (DWORD i = 0; i < 65536; ++i) {
                 wchar_t c = (wchar_t)i;
                 CharLowerBuffW(&c, 1);
                 s_lowerTable[i] = c;
             }
-            s_initialized = true;
-        }
+            s_initialized.store(true, std::memory_order_release);
+        });
     }
 
     static inline wchar_t ToLower(wchar_t c) {
-        if (!s_initialized) EnsureInit();
+        if (!s_initialized.load(std::memory_order_acquire)) EnsureInit();
         return s_lowerTable[(uint16_t)c];
     }
 };
@@ -283,9 +297,28 @@ public:
         return std::wstring(buffer);
     }
 
+    static inline std::wstring g_cachedConfigPath;
+
+    static std::wstring ExpandEnvPath(const std::wstring& path) {
+        if (path.empty()) return path;
+        wchar_t buf[MAX_PATH] = { 0 };
+        DWORD len = ExpandEnvironmentStringsW(path.c_str(), buf, MAX_PATH);
+        if (len > 0 && len <= MAX_PATH) {
+            return std::wstring(buf);
+        }
+        if (len > MAX_PATH) {
+            std::wstring out(len, L'\0');
+            DWORD written = ExpandEnvironmentStringsW(path.c_str(), out.data(), len);
+            if (written > 0 && written <= len) {
+                out.resize(written - 1);
+                return out;
+            }
+        }
+        return path;
+    }
+
     static std::wstring GetConfigPath() {
-        static std::wstring cachedPath;
-        if (!cachedPath.empty()) return cachedPath;
+        if (!g_cachedConfigPath.empty()) return g_cachedConfigPath;
 
         std::wstring exePath = GetExecutablePath();
         size_t pos = exePath.find_last_of(L"\\/");
@@ -298,8 +331,8 @@ public:
             if (hTest != INVALID_HANDLE_VALUE) {
                 CloseHandle(hTest);
                 DeleteFileW(testTmp.c_str());
-                cachedPath = localIni;
-                return cachedPath;
+                g_cachedConfigPath = localIni;
+                return g_cachedConfigPath;
             }
         }
 
@@ -313,12 +346,12 @@ public:
             if (!DoesFileExist(appDataIni) && DoesFileExist(localIni)) {
                 CopyFileW(localIni.c_str(), appDataIni.c_str(), TRUE);
             }
-            cachedPath = appDataIni;
-            return cachedPath;
+            g_cachedConfigPath = appDataIni;
+            return g_cachedConfigPath;
         }
 
-        cachedPath = localIni;
-        return cachedPath;
+        g_cachedConfigPath = localIni;
+        return g_cachedConfigPath;
     }
 
     static bool IsAppPinned(const std::wstring& name, const std::vector<AppItem>& pinnedList) {
@@ -347,17 +380,6 @@ public:
     static void DeleteApp(const std::wstring& name) {
         std::wstring iniPath = GetConfigPath();
         WritePrivateProfileStringW(L"Apps", name.c_str(), nullptr, iniPath.c_str());
-    }
-
-    static void SaveFolder(const std::wstring& name, const std::wstring& path) {
-        EnsureConfigUnicode();
-        std::wstring iniPath = GetConfigPath();
-        WritePrivateProfileStringW(L"Folders", name.c_str(), path.c_str(), iniPath.c_str());
-    }
-
-    static void DeleteFolder(const std::wstring& name) {
-        std::wstring iniPath = GetConfigPath();
-        WritePrivateProfileStringW(L"Folders", name.c_str(), nullptr, iniPath.c_str());
     }
 
     static void RegisterShellContextMenu() {
@@ -530,10 +552,8 @@ public:
     static std::wstring ResolveAppPath(const std::wstring& target) {
         if (target.empty()) return target;
 
-        wchar_t expanded[MAX_PATH];
-        if (ExpandEnvironmentStringsW(target.c_str(), expanded, MAX_PATH)) {
-            if (GetFileAttributesW(expanded) != INVALID_FILE_ATTRIBUTES) return expanded;
-        }
+        std::wstring expanded = ExpandEnvPath(target);
+        if (GetFileAttributesW(expanded.c_str()) != INVALID_FILE_ATTRIBUTES) return expanded;
 
         if (GetFileAttributesW(target.c_str()) != INVALID_FILE_ATTRIBUTES) return target;
 
@@ -597,7 +617,7 @@ public:
             std::wstring sec = ptr;
             std::wstring lowerSec = ToLower(sec);
 
-            if (lowerSec.rfind(L"tab_", 0) == 0) {
+            if (lowerSec.rfind(L"tab_", 0) == 0 || lowerSec.rfind(L"tabitems_", 0) == 0) {
                 if (validSections.count(lowerSec) == 0) {
                     WritePrivateProfileStringW(sec.c_str(), nullptr, nullptr, iniPath.c_str());
                 }
@@ -624,7 +644,37 @@ public:
 
         g_tabs.clear();
 
-        if (tabsList[0] == L'\0') {
+        if (tabsList[0] != L'\0') {
+            std::wstring sList = tabsList;
+            size_t start = 0;
+            while (start < sList.length() && g_tabs.size() < MAX_TABS) {
+                size_t comma = sList.find(L',', start);
+                std::wstring tabId = (comma == std::wstring::npos) ? sList.substr(start) : sList.substr(start, comma - start);
+                if (!tabId.empty()) {
+                    TabDefinition tab;
+                    tab.id = tabId;
+                    std::wstring sec = L"Tab_" + tabId;
+
+                    wchar_t bufName[256];
+                    GetPrivateProfileStringW(sec.c_str(), L"Name", tabId.c_str(), bufName, 256, iniPath.c_str());
+                    tab.name = bufName;
+
+                    wchar_t bufSec[256];
+                    std::wstring defSec = (tabId == L"pinned") ? L"Apps" : ((tabId == L"folders") ? L"Folders" : (L"TabItems_" + tabId));
+                    GetPrivateProfileStringW(sec.c_str(), L"Section", defSec.c_str(), bufSec, 256, iniPath.c_str());
+                    tab.section = bufSec;
+
+                    tab.isFolder = (GetPrivateProfileIntW(sec.c_str(), L"IsFolder", (tabId == L"folders") ? 1 : 0, iniPath.c_str()) != 0);
+                    tab.visible = (GetPrivateProfileIntW(sec.c_str(), L"Visible", 1, iniPath.c_str()) != 0);
+
+                    g_tabs.push_back(tab);
+                }
+                if (comma == std::wstring::npos) break;
+                start = comma + 1;
+            }
+        }
+
+        if (g_tabs.empty()) {
             TabDefinition tPinned;
             tPinned.id = L"pinned";
             tPinned.name = L"Pinned";
@@ -643,34 +693,6 @@ public:
             g_tabs.push_back(tFolders);
 
             SaveTabs();
-        } else {
-            std::wstring sList = tabsList;
-            size_t start = 0;
-            while (start < sList.length() && g_tabs.size() < MAX_TABS) {
-                size_t comma = sList.find(L',', start);
-                std::wstring tabId = (comma == std::wstring::npos) ? sList.substr(start) : sList.substr(start, comma - start);
-                if (!tabId.empty()) {
-                    TabDefinition tab;
-                    tab.id = tabId;
-                    std::wstring sec = L"Tab_" + tabId;
-
-                    wchar_t bufName[256];
-                    GetPrivateProfileStringW(sec.c_str(), L"Name", tabId.c_str(), bufName, 256, iniPath.c_str());
-                    tab.name = bufName;
-
-                    wchar_t bufSec[256];
-                    std::wstring defSec = (tabId == L"pinned") ? L"Apps" : ((tabId == L"folders") ? L"Folders" : sec);
-                    GetPrivateProfileStringW(sec.c_str(), L"Section", defSec.c_str(), bufSec, 256, iniPath.c_str());
-                    tab.section = bufSec;
-
-                    tab.isFolder = (GetPrivateProfileIntW(sec.c_str(), L"IsFolder", (tabId == L"folders") ? 1 : 0, iniPath.c_str()) != 0);
-                    tab.visible = (GetPrivateProfileIntW(sec.c_str(), L"Visible", 1, iniPath.c_str()) != 0);
-
-                    g_tabs.push_back(tab);
-                }
-                if (comma == std::wstring::npos) break;
-                start = comma + 1;
-            }
         }
 
         bool anyVisible = false;
@@ -684,8 +706,20 @@ public:
 
         CleanOrphanedTabSections();
 
+        bool migratedTabs = false;
         for (auto& tab : g_tabs) {
             tab.items = LoadTabItems(tab);
+            // Migrate legacy custom tabs whose items shared the [Tab_<id>] metadata section.
+            std::wstring metaSec = L"Tab_" + tab.id;
+            if (_wcsicmp(tab.section.c_str(), metaSec.c_str()) == 0) {
+                tab.section = L"TabItems_" + tab.id;
+                SaveAllTabItemsOrder(tab, tab.items);
+                WritePrivateProfileStringW(metaSec.c_str(), nullptr, nullptr, iniPath.c_str());
+                migratedTabs = true;
+            }
+        }
+        if (migratedTabs) {
+            SaveTabs();
         }
 
         if (g_activeTabIndex >= (int)g_tabs.size() || !g_tabs[g_activeTabIndex].visible) {
@@ -754,13 +788,6 @@ public:
         return btn.glyph;
     }
 
-    static FooterButton* FindFooterButton(const std::wstring& id) {
-        for (auto& btn : g_footerButtons) {
-            if (_wcsicmp(btn.id.c_str(), id.c_str()) == 0) return &btn;
-        }
-        return nullptr;
-    }
-
     static void ApplyFooterDefaults() {
         g_footerButtons.clear();
 
@@ -817,7 +844,6 @@ public:
         GetPrivateProfileStringW(L"Settings", L"FooterButtons", L"", listBuf, 2048, iniPath.c_str());
 
         g_footerButtons.clear();
-        bool needsSave = false;
         if (listBuf[0] == L'\0') {
             ApplyFooterDefaults();
             return;
@@ -855,15 +881,6 @@ public:
                     btn.glyph = GetFooterBuiltinGlyph(id);
                 }
 
-                if (id == L"pss") {
-                    if (btn.command != GetDefaultPssCommand() || btn.accent || !btn.isAdmin) {
-                        btn.command = GetDefaultPssCommand();
-                        btn.accent = false;
-                        btn.isAdmin = true;
-                        needsSave = true;
-                    }
-                }
-
                 g_footerButtons.push_back(btn);
             }
             if (comma == std::wstring::npos) break;
@@ -872,8 +889,6 @@ public:
 
         if (g_footerButtons.empty()) {
             ApplyFooterDefaults();
-        } else if (needsSave) {
-            SaveFooterButtons();
         }
     }
 
@@ -912,11 +927,11 @@ public:
     static void AddTab(const std::wstring& name) {
         if (!CanAddTab()) return;
 
-        std::wstring safeId = L"tab_" + std::to_wstring(GetTickCount());
+        std::wstring safeId = L"tab_" + std::to_wstring(GetTickCount64());
         TabDefinition newTab;
         newTab.id = safeId;
         newTab.name = name;
-        newTab.section = L"Tab_" + safeId;
+        newTab.section = L"TabItems_" + safeId;
         newTab.isFolder = false;
         newTab.visible = true;
 
@@ -953,19 +968,8 @@ public:
         LoadTabs();
     }
 
-    static void ToggleTabVisibility(int index) {
-        std::lock_guard<std::mutex> lock(g_indexMutex);
-        if (index < 0 || index >= (int)g_tabs.size()) return;
-        int visibleCount = 0;
-        for (const auto& tab : g_tabs) if (tab.visible) visibleCount++;
-        if (g_tabs[index].visible && visibleCount <= 1) return;
-
-        g_tabs[index].visible = !g_tabs[index].visible;
-        SaveTabs();
-        LoadTabs();
-    }
-
     static void StartAsyncIndexing(HWND notifyWnd);
+    static void StopAsyncIndexing();
     static HICON ExtractCleanIcon(const std::wstring& path, bool isDir = false);
     static HICON GetDefaultFolderIcon();
 };
@@ -974,6 +978,10 @@ public:
 
 inline void Config::StartAsyncIndexing(HWND notifyWnd) {
     AppIndexer::StartAsyncIndexing(notifyWnd);
+}
+
+inline void Config::StopAsyncIndexing() {
+    AppIndexer::StopAsyncIndexing();
 }
 
 inline HICON Config::ExtractCleanIcon(const std::wstring& path, bool isDir) {
@@ -997,13 +1005,23 @@ inline std::vector<AppItem> Config::LoadTabItems(const TabDefinition& tab) {
         return defaultFrequent;
     }
 
+    bool isLegacySharedSection = (_wcsicmp(tab.section.c_str(), (L"Tab_" + tab.id).c_str()) == 0);
     wchar_t* ptr = buffer;
     while (*ptr != L'\0') {
         std::wstring line(ptr);
         size_t eqPos = line.find(L'=');
         if (eqPos != std::wstring::npos) {
+            std::wstring keyName = line.substr(0, eqPos);
+            if (isLegacySharedSection &&
+                (_wcsicmp(keyName.c_str(), L"Name") == 0 ||
+                 _wcsicmp(keyName.c_str(), L"Section") == 0 ||
+                 _wcsicmp(keyName.c_str(), L"IsFolder") == 0 ||
+                 _wcsicmp(keyName.c_str(), L"Visible") == 0)) {
+                ptr += wcslen(ptr) + 1;
+                continue;
+            }
             AppItem item;
-            item.name = line.substr(0, eqPos);
+            item.name = keyName;
             item.target = line.substr(eqPos + 1);
             item.lowerName = Config::ToLower(item.name);
             item.lowerTarget = Config::ToLower(item.target);

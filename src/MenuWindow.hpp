@@ -821,7 +821,7 @@ public:
                 wchar_t searchContent[64] = { 0 };
                 GetWindowTextW(g_hSearchEdit, searchContent, 64);
                 bool hasSearch = (searchContent[0] != L'\0');
-                MenuRenderer::DrawSearchBar(g, rc, hasSearch, GetFocus() == g_hSearchEdit);
+                MenuRenderer::DrawSearchBar(g, rc, GetFocus() == g_hSearchEdit);
 
                 if (hasSearch) {
                     MenuRenderer::DrawSearchTableHeader(g, rc);
@@ -888,14 +888,10 @@ public:
                 int footerY = rc.bottom - 52;
                 RecalculateFooterLayout(rc);
 
-                std::wstring hoveredPath = L"";
-                int searchCount = (int)g_searchResults.size();
-
                 MenuRenderer::DrawFooterBar(g, rc,
                                             Config::g_footerButtons, g_footerButtonRects,
                                             g_footerHoverIndex,
-                                            hasSearch, (hasSearch ? searchCount : (int)g_displayItems.size()),
-                                            hoveredPath);
+                                            hasSearch, (hasSearch ? (int)g_searchResults.size() : (int)g_displayItems.size()));
 
                 if (MenuInteraction::g_isPowerMenuOpen) {
                     g_powerFlyoutRect = { rc.right - 236, footerY - 168, rc.right - 24, footerY - 4 };
@@ -919,8 +915,9 @@ public:
                 KillTimer(hwnd, TIMER_HOVER_TOOLTIP);
                 KillTimer(hwnd, TIMER_LAUNCH_FLASH);
                 KillTimer(hwnd, TIMER_RESET_DEACTIVATE);
-                KillTimer(hwnd, TIMER_BLOCK_START);
                 MenuInteraction::StopLaunchWorker();
+                MenuState::StopSearchWorker();
+                Config::StopAsyncIndexing();
                 if (g_hFontSearch) DeleteObject(g_hFontSearch);
 
                 MenuRenderer::FreeFonts();
@@ -958,10 +955,7 @@ public:
     }
 };
 
-inline void CALLBACK Hooks::WinEventProc(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG, LONG, DWORD, DWORD) {
-    if (!hwnd || hwnd == g_hTargetWnd) return;
-    if (event != EVENT_SYSTEM_FOREGROUND && event != EVENT_OBJECT_SHOW) return;
-
+inline void Hooks::HandleShellWindow(HWND hwnd) {
     if (IsNativeStartWindow(hwnd)) {
         ShowWindow(hwnd, SW_HIDE);
         SetWindowPos(hwnd, nullptr, -32000, -32000, 0, 0, SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER);
@@ -978,13 +972,13 @@ inline void CALLBACK Hooks::WinEventProc(HWINEVENTHOOK, DWORD event, HWND hwnd, 
         return;
     }
 
-    wchar_t className[256] = { 0 };
-    GetClassNameW(hwnd, className, 256);
+    wchar_t className[64] = { 0 };
+    GetClassNameW(hwnd, className, 64);
     if (wcscmp(className, L"Windows.UI.Core.CoreWindow") != 0 &&
         wcscmp(className, L"XamlExplorerHostIslandWindow") != 0) return;
 
-    wchar_t title[256] = { 0 };
-    GetWindowTextW(hwnd, title, 256);
+    wchar_t title[64] = { 0 };
+    GetWindowTextW(hwnd, title, 64);
 
     if (wcscmp(title, L"Search") == 0 || wcscmp(title, L"\x041F\x043E\x0438\x0441\x043A") == 0) {
         if (MenuWindow::g_isVisible) {
@@ -1002,50 +996,19 @@ inline void CALLBACK Hooks::WinEventProc(HWINEVENTHOOK, DWORD event, HWND hwnd, 
     }
 }
 
+inline void CALLBACK Hooks::WinEventProc(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG, LONG, DWORD, DWORD) {
+    if (!hwnd || hwnd == g_hTargetWnd) return;
+    if (event != EVENT_SYSTEM_FOREGROUND && event != EVENT_OBJECT_SHOW) return;
+    HandleShellWindow(hwnd);
+}
+
 inline void CALLBACK Hooks::NativeStartWatchdogTimer(HWND, UINT, UINT_PTR, DWORD) {
     EnumWindows(NativeStartWatchdogEnumProc, 0);
 }
 
 inline BOOL CALLBACK Hooks::NativeStartWatchdogEnumProc(HWND hwnd, LPARAM) {
     if (!IsWindowVisible(hwnd)) return TRUE;
-
-    if (IsNativeStartWindow(hwnd)) {
-        ShowWindow(hwnd, SW_HIDE);
-        SetWindowPos(hwnd, nullptr, -32000, -32000, 0, 0, SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER);
-        if (!MenuWindow::g_isVisible && (GetTickCount() - MenuState::g_justLaunchedTime >= 1800)) {
-            PostMessageW(g_hTargetWnd, WM_APP_NATIVE_START_OPENED, 0, 0);
-        }
-        return TRUE;
-    }
-
-    if (IsNativeSearchWindow(hwnd)) {
-        if (MenuWindow::g_isVisible) {
-            PostMessageW(g_hTargetWnd, WM_APP_CLOSE_MENU, 0, 0);
-        }
-        return TRUE;
-    }
-
-    wchar_t className[64] = { 0 };
-    GetClassNameW(hwnd, className, 64);
-    if (wcscmp(className, L"Windows.UI.Core.CoreWindow") == 0 ||
-        wcscmp(className, L"XamlExplorerHostIslandWindow") == 0) {
-        wchar_t title[64] = { 0 };
-        GetWindowTextW(hwnd, title, 64);
-        if (wcscmp(title, L"Search") == 0 || wcscmp(title, L"\x041F\x043E\x0438\x0441\x043A") == 0) {
-            if (MenuWindow::g_isVisible) {
-                PostMessageW(g_hTargetWnd, WM_APP_CLOSE_MENU, 0, 0);
-            }
-            return TRUE;
-        }
-        if (wcscmp(title, L"Start") == 0 || wcscmp(title, L"\x041F\x0443\x0441\x043A") == 0) {
-            ShowWindow(hwnd, SW_HIDE);
-            SetWindowPos(hwnd, nullptr, -32000, -32000, 0, 0, SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER);
-            if (!MenuWindow::g_isVisible && (GetTickCount() - MenuState::g_justLaunchedTime >= 1800)) {
-                PostMessageW(g_hTargetWnd, WM_APP_NATIVE_START_OPENED, 0, 0);
-            }
-        }
-    }
-
+    HandleShellWindow(hwnd);
     return TRUE;
 }
 
@@ -1055,25 +1018,29 @@ inline DWORD WINAPI Hooks::StartMenuWatcherThreadProc(LPVOID) {
         SetThreadDesktop(hDefaultDesk);
         CloseDesktop(hDefaultDesk);
     }
+    ScopedComInit com;
 
-    wchar_t localStatePath[MAX_PATH] = { 0 };
-    ExpandEnvironmentStringsW(L"%LocalAppData%\\Packages\\Microsoft.Windows.StartMenuExperienceHost_cw5n1h2txyewy\\LocalState", localStatePath, MAX_PATH);
+    std::wstring localStatePath = Config::ExpandEnvPath(L"%LocalAppData%\\Packages\\Microsoft.Windows.StartMenuExperienceHost_cw5n1h2txyewy\\LocalState");
 
-    HANDLE hChange = FindFirstChangeNotificationW(localStatePath, FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE);
+    HANDLE hChange = FindFirstChangeNotificationW(localStatePath.c_str(), FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE);
     if (hChange == INVALID_HANDLE_VALUE) return 0;
 
-    while (g_startWatcherRunning) {
+    while (g_startWatcherRunning.load(std::memory_order_acquire)) {
         DWORD dwWait = WaitForSingleObject(hChange, 500);
-        if (!g_startWatcherRunning) break;
+        if (!g_startWatcherRunning.load(std::memory_order_acquire)) break;
 
         if (dwWait == WAIT_OBJECT_0) {
-            if (!g_lastSearchItemName.empty() && (GetTickCount() - g_lastSearchItemTick < 8000)) {
-                std::wstring target = g_lastSearchItemName;
-                g_lastSearchItemName.clear();
-                if (MenuState::PinAppByName(target)) {
-                    PostMessageW(g_hTargetWnd, WM_APP_INDEX_READY, 0, 0);
-                    PostMessageW(g_hTargetWnd, WM_PAINT, 0, 0);
+            std::wstring target;
+            {
+                std::lock_guard<std::mutex> lock(g_searchItemMutex);
+                if (!g_lastSearchItemName.empty() && (GetTickCount() - g_lastSearchItemTick < 8000)) {
+                    target = std::move(g_lastSearchItemName);
+                    g_lastSearchItemName.clear();
                 }
+            }
+            if (!target.empty() && MenuState::PinAppByName(target)) {
+                PostMessageW(g_hTargetWnd, WM_APP_INDEX_READY, 0, 0);
+                PostMessageW(g_hTargetWnd, WM_PAINT, 0, 0);
             }
             FindNextChangeNotification(hChange);
         }
@@ -1085,6 +1052,14 @@ inline DWORD WINAPI Hooks::StartMenuWatcherThreadProc(LPVOID) {
 
 inline LRESULT CALLBACK Hooks::LowLevelMouseProc(int nCode, WPARAM wParam, LPARAM lParam) {
     if (nCode == HC_ACTION) {
+        bool isButtonEvent = (wParam == WM_LBUTTONDOWN || wParam == WM_LBUTTONUP ||
+                              wParam == WM_RBUTTONDOWN || wParam == WM_RBUTTONUP ||
+                              wParam == WM_NCLBUTTONDOWN || wParam == WM_NCLBUTTONUP ||
+                              wParam == WM_NCRBUTTONDOWN);
+        if (!isButtonEvent) {
+            return CallNextHookEx(g_hMouseHook, nCode, wParam, lParam);
+        }
+
         MSLLHOOKSTRUCT* pMouse = (MSLLHOOKSTRUCT*)lParam;
         POINT pt = pMouse->pt;
 
@@ -1097,7 +1072,8 @@ inline LRESULT CALLBACK Hooks::LowLevelMouseProc(int nCode, WPARAM wParam, LPARA
                     std::wstring target = GetSearchElementAtPoint(hTop, pt);
                     std::wstring clean = CleanAppName(target);
                     if (!clean.empty()) {
-                        g_lastSearchItemName = clean;
+                        std::lock_guard<std::mutex> lock(g_searchItemMutex);
+                        g_lastSearchItemName = std::move(clean);
                         g_lastSearchItemTick = GetTickCount();
                     }
                 }).detach();
@@ -1105,14 +1081,21 @@ inline LRESULT CALLBACK Hooks::LowLevelMouseProc(int nCode, WPARAM wParam, LPARA
         }
 
         if (wParam == WM_LBUTTONDOWN) {
-            if (!g_lastSearchItemName.empty() && (GetTickCount() - g_lastSearchItemTick < 10000)) {
-                std::wstring target = g_lastSearchItemName;
-                g_lastSearchItemName.clear();
+            std::wstring target;
+            {
+                std::lock_guard<std::mutex> lock(g_searchItemMutex);
+                if (!g_lastSearchItemName.empty() && (GetTickCount() - g_lastSearchItemTick < 10000)) {
+                    target = std::move(g_lastSearchItemName);
+                    g_lastSearchItemName.clear();
+                }
+            }
+            if (!target.empty()) {
                 HWND hUnder = WindowFromPoint(pt);
                 if (hUnder) {
                     HWND hTop = GetAncestor(hUnder, GA_ROOT);
                     if (!hTop) hTop = hUnder;
                     std::thread([hTop, pt, target]() {
+                        ScopedComInit com;
                         std::wstring action = GetSearchElementAtPoint(hTop, pt);
                         if (IsPinToStartAction(action)) {
                             if (MenuState::PinAppByName(target)) {
@@ -1175,7 +1158,9 @@ inline LRESULT CALLBACK Hooks::LowLevelMouseProc(int nCode, WPARAM wParam, LPARA
             }
         }
 
-        if (IsCursorDirectlyOnTaskbar(pt)) {
+        bool isLeftBtn = (wParam == WM_LBUTTONDOWN || wParam == WM_NCLBUTTONDOWN ||
+                          wParam == WM_LBUTTONUP || wParam == WM_NCLBUTTONUP);
+        if (isLeftBtn && IsCursorDirectlyOnTaskbar(pt)) {
             if (isOverSearch) {
                 if (wParam == WM_LBUTTONDOWN || wParam == WM_NCLBUTTONDOWN) {
                     if (MenuWindow::g_isVisible) {

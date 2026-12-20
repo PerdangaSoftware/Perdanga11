@@ -65,7 +65,6 @@ Name: "autostart"; Description: "{cm:AutoStartTask}"; GroupDescription: "{cm:Add
 Source: "..\bin\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\assets\ico\perdanga11.ico"; DestDir: "{app}\ico"; Flags: ignoreversion
 Source: "..\assets\logo\perdanga11.png"; DestDir: "{app}\logo"; Flags: ignoreversion
-Source: "..\bin\config.ini"; DestDir: "{app}"; Flags: onlyifdoesntexist
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\ico\perdanga11.ico"

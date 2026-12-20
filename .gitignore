@@ -5,6 +5,7 @@ dist/
 scratch/
 scracth/
 bin/*.exe
+bin/config.ini
 *.map
 *.pdb
 *.ilk

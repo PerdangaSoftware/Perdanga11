@@ -14,6 +14,7 @@
 #include <unordered_map>
 #include <thread>
 #include <mutex>
+#include <atomic>
 #include <memory>
 
 class IconCache {
@@ -24,6 +25,7 @@ private:
     static inline std::mutex s_cacheMutex;
     static inline HICON s_defaultFolderIcon = nullptr;
     static inline HICON s_defaultFileIcon = nullptr;
+    static inline constexpr size_t MAX_ICON_CACHE_ENTRIES = 1024;
 
 public:
     static void Clear() {
@@ -129,20 +131,32 @@ public:
 
     static HICON GetCachedFileIcon(const std::wstring& path) {
         std::wstring norm = Config::ToLower(path);
+        bool cacheFull = false;
         {
             std::lock_guard<std::mutex> lock(s_cacheMutex);
             auto it = s_fileIconCache.find(norm);
             if (it != s_fileIconCache.end() && it->second) {
                 return it->second;
             }
+            cacheFull = (s_fileIconCache.size() >= MAX_ICON_CACHE_ENTRIES);
         }
 
-        HICON hExtracted = nullptr;
-        ExtractIconExW(path.c_str(), 0, &hExtracted, nullptr, 1);
-        if (hExtracted) {
-            std::lock_guard<std::mutex> lock(s_cacheMutex);
-            s_fileIconCache[norm] = hExtracted;
-            return hExtracted;
+        if (!cacheFull) {
+            HICON hExtracted = nullptr;
+            ExtractIconExW(path.c_str(), 0, &hExtracted, nullptr, 1);
+            if (hExtracted) {
+                std::lock_guard<std::mutex> lock(s_cacheMutex);
+                auto it = s_fileIconCache.find(norm);
+                if (it != s_fileIconCache.end() && it->second) {
+                    DestroyIcon(hExtracted);
+                    return it->second;
+                }
+                if (s_fileIconCache.size() < MAX_ICON_CACHE_ENTRIES) {
+                    s_fileIconCache[norm] = hExtracted;
+                    return hExtracted;
+                }
+                DestroyIcon(hExtracted);
+            }
         }
 
         size_t dotPos = norm.find_last_of(L'.');
@@ -152,13 +166,16 @@ public:
 
     static HICON GetShellItemIcon(const std::wstring& path) {
         std::wstring norm = Config::ToLower(path);
+        bool cacheFull = false;
         {
             std::lock_guard<std::mutex> lock(s_cacheMutex);
             auto it = s_fileIconCache.find(norm);
             if (it != s_fileIconCache.end() && it->second) {
                 return it->second;
             }
+            cacheFull = (s_fileIconCache.size() >= MAX_ICON_CACHE_ENTRIES);
         }
+        if (cacheFull) return GetDefaultFileIcon();
 
         IShellItem* pItem = nullptr;
         if (SUCCEEDED(SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&pItem))) && pItem) {
@@ -180,9 +197,20 @@ public:
                     pFactory->Release();
                     pItem->Release();
                     if (hIcon) {
-                        std::lock_guard<std::mutex> lock(s_cacheMutex);
-                        s_fileIconCache[norm] = hIcon;
-                        return hIcon;
+                        {
+                            std::lock_guard<std::mutex> lock(s_cacheMutex);
+                            auto it = s_fileIconCache.find(norm);
+                            if (it != s_fileIconCache.end() && it->second) {
+                                DestroyIcon(hIcon);
+                                return it->second;
+                            }
+                            if (s_fileIconCache.size() < MAX_ICON_CACHE_ENTRIES) {
+                                s_fileIconCache[norm] = hIcon;
+                                return hIcon;
+                            }
+                        }
+                        DestroyIcon(hIcon);
+                        return GetDefaultFileIcon();
                     }
                 }
                 pFactory->Release();
@@ -200,12 +228,24 @@ public:
             if (it != s_shortcutIconCache.end()) {
                 return it->second;
             }
+            if (s_shortcutIconCache.size() >= MAX_ICON_CACHE_ENTRIES) {
+                return nullptr;
+            }
         }
 
         HICON hExtracted = nullptr;
         ExtractIconExW(iconPath.c_str(), iconIndex, &hExtracted, nullptr, 1);
 
         std::lock_guard<std::mutex> lock(s_cacheMutex);
+        auto it = s_shortcutIconCache.find(key);
+        if (it != s_shortcutIconCache.end()) {
+            if (hExtracted) DestroyIcon(hExtracted);
+            return it->second;
+        }
+        if (s_shortcutIconCache.size() >= MAX_ICON_CACHE_ENTRIES) {
+            if (hExtracted) DestroyIcon(hExtracted);
+            return nullptr;
+        }
         s_shortcutIconCache[key] = hExtracted;
         return hExtracted;
     }
@@ -213,6 +253,16 @@ public:
 
 class AppIndexer {
 public:
+    static inline std::thread g_indexThread;
+    static inline std::atomic<bool> g_stopIndexing{ false };
+
+    static void StopAsyncIndexing() {
+        g_stopIndexing.store(true, std::memory_order_release);
+        if (g_indexThread.joinable()) {
+            g_indexThread.join();
+        }
+    }
+
     static HICON GetDefaultFolderIcon() {
         return IconCache::GetDefaultFolderIcon();
     }
@@ -288,10 +338,7 @@ public:
                 path = realTarget;
             }
         }
-        wchar_t expanded[MAX_PATH];
-        if (ExpandEnvironmentStringsW(path.c_str(), expanded, MAX_PATH)) {
-            path = expanded;
-        }
+        path = Config::ExpandEnvPath(path);
         std::wstring resolved = Config::ResolveAppPath(path);
         if (!resolved.empty()) {
             path = resolved;
@@ -312,14 +359,9 @@ public:
             return IconCache::GetDefaultFolderIcon();
         }
 
-        std::wstring targetPath = path;
+        std::wstring targetPath = Config::ExpandEnvPath(path);
         std::wstring iconPath;
         int iconIndex = 0;
-
-        wchar_t expandedInput[MAX_PATH];
-        if (ExpandEnvironmentStringsW(path.c_str(), expandedInput, MAX_PATH)) {
-            targetPath = expandedInput;
-        }
 
         size_t dotPos = targetPath.find_last_of(L'.');
         std::wstring ext = (dotPos != std::wstring::npos) ? Config::ToLower(targetPath.substr(dotPos)) : L"";
@@ -331,6 +373,7 @@ public:
         }
 
         if (!iconPath.empty()) {
+            iconPath = Config::ExpandEnvPath(iconPath);
             HICON hShortcutIcon = IconCache::GetShortcutIcon(iconPath, iconIndex);
             if (hShortcutIcon) return hShortcutIcon;
         }
@@ -461,11 +504,13 @@ public:
 
         if (hFind != INVALID_HANDLE_VALUE) {
             do {
+                if (g_stopIndexing.load(std::memory_order_relaxed)) break;
                 if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
 
                 std::wstring fullPath = directory + L"\\" + fd.cFileName;
 
                 if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                    if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) continue;
                     ScanDirectoryForShortcuts(fullPath, outList, seenNames, seenTargets);
                 } else {
                     std::wstring fileName = fd.cFileName;
@@ -598,7 +643,7 @@ public:
     static void ScanDirectoryFast(const std::wstring& directory, int maxDepth, int currentDepth,
                                   std::vector<std::wstring>& dirPool,
                                   std::vector<CompactFileItem>& outItems) {
-        if (currentDepth > maxDepth) return;
+        if (currentDepth > maxDepth || g_stopIndexing.load(std::memory_order_relaxed)) return;
 
         std::wstring pattern = directory;
         if (pattern.back() != L'\\') pattern += L'\\';
@@ -615,6 +660,7 @@ public:
         subdirs.reserve(16);
 
         do {
+            if (g_stopIndexing.load(std::memory_order_relaxed)) break;
             if (fd.cFileName[0] == L'.' && (fd.cFileName[1] == L'\0' || (fd.cFileName[1] == L'.' && fd.cFileName[2] == L'\0'))) {
                 continue;
             }
@@ -656,73 +702,12 @@ public:
         FindClose(hFind);
 
         for (const auto& sub : subdirs) {
+            if (g_stopIndexing.load(std::memory_order_relaxed)) break;
             ScanDirectoryFast(sub, maxDepth, currentDepth + 1, dirPool, outItems);
         }
     }
 
-    static void ScanDriveRoot(const std::wstring& rootDir,
-                              std::vector<std::wstring>& dirPool,
-                              std::vector<CompactFileItem>& items) {
-        std::wstring pattern = rootDir;
-        if (pattern.back() != L'\\') pattern += L'\\';
-        pattern += L'*';
-
-        WIN32_FIND_DATAW fd;
-        HANDLE hFind = FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
-        if (hFind == INVALID_HANDLE_VALUE) return;
-
-        uint32_t dirId = (uint32_t)dirPool.size();
-        dirPool.push_back(rootDir);
-
-        std::vector<std::wstring> subdirs;
-        subdirs.reserve(32);
-
-        do {
-            if (fd.cFileName[0] == L'.' && (fd.cFileName[1] == L'\0' || (fd.cFileName[1] == L'.' && fd.cFileName[2] == L'\0'))) {
-                continue;
-            }
-
-            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-                if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
-                    continue;
-                }
-                if (ShouldSkipDirectory(fd.cFileName)) continue;
-
-                CompactFileItem folderItem;
-                folderItem.dirId = dirId;
-                folderItem.name = fd.cFileName;
-                folderItem.fileSize = 0;
-                folderItem.lastWriteTime = fd.ftLastWriteTime;
-                folderItem.isDirectory = true;
-                items.push_back(std::move(folderItem));
-
-                std::wstring fullPath = rootDir;
-                if (fullPath.back() != L'\\') fullPath += L'\\';
-                fullPath += fd.cFileName;
-                subdirs.push_back(std::move(fullPath));
-            } else {
-                if (ShouldSkipFile(fd.cFileName)) continue;
-
-                CompactFileItem item;
-                item.dirId = dirId;
-                item.name = fd.cFileName;
-                ULARGE_INTEGER ul;
-                ul.LowPart = fd.nFileSizeLow;
-                ul.HighPart = fd.nFileSizeHigh;
-                item.fileSize = ul.QuadPart;
-                item.lastWriteTime = fd.ftLastWriteTime;
-                item.isDirectory = false;
-                items.push_back(std::move(item));
-            }
-        } while (FindNextFileW(hFind, &fd));
-
-        FindClose(hFind);
-
-        for (const auto& sub : subdirs) {
-            ScanDirectoryFast(sub, 32, 1, dirPool, items);
-        }
-    }
-
+    // shortcut: index built once at startup, add USN/ReadDirectoryChangesW watcher if live updates needed
     static void ScanAllDrivesAndUserFiles(std::vector<std::wstring>& dirPool,
                                           std::vector<CompactFileItem>& items) {
         items.reserve(262144);
@@ -730,13 +715,14 @@ public:
 
         DWORD drives = GetLogicalDrives();
         for (int i = 0; i < 26; ++i) {
+            if (g_stopIndexing.load(std::memory_order_relaxed)) break;
             if (drives & (1 << i)) {
                 wchar_t driveLetter = (wchar_t)(L'A' + i);
                 wchar_t driveRoot[] = { driveLetter, L':', L'\\', L'\0' };
                 UINT type = GetDriveTypeW(driveRoot);
                 if (type == DRIVE_FIXED || type == DRIVE_REMOVABLE) {
                     std::wstring rootStr = std::wstring(1, driveLetter) + L":";
-                    ScanDriveRoot(rootStr, dirPool, items);
+                    ScanDirectoryFast(rootStr, 32, 0, dirPool, items);
                 }
             }
         }
@@ -791,7 +777,7 @@ public:
         }
 
         IShellItem* pItem = nullptr;
-        while (pEnum->Next(1, &pItem, nullptr) == S_OK && pItem) {
+        while (!g_stopIndexing.load(std::memory_order_relaxed) && pEnum->Next(1, &pItem, nullptr) == S_OK && pItem) {
             LPWSTR name = nullptr;
             if (SUCCEEDED(pItem->GetDisplayName(SIGDN_NORMALDISPLAY, &name)) && name) {
                 std::wstring sName = CleanAppName(name);
@@ -829,44 +815,50 @@ public:
     }
 
     static void StartAsyncIndexing(HWND notifyWnd) {
-        std::thread([notifyWnd]() {
-            CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        StopAsyncIndexing();
+        g_stopIndexing.store(false, std::memory_order_release);
+        g_indexThread = std::thread([notifyWnd]() {
+            ScopedComInit com;
 
             std::vector<AppItem> apps;
             std::unordered_set<std::wstring> seenNames;
             std::unordered_set<std::wstring> seenTargets;
 
             PWSTR commonPath = nullptr;
-            if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_CommonPrograms, 0, nullptr, &commonPath)) && commonPath) {
+            if (!g_stopIndexing.load(std::memory_order_relaxed) && SUCCEEDED(SHGetKnownFolderPath(FOLDERID_CommonPrograms, 0, nullptr, &commonPath)) && commonPath) {
                 ScanDirectoryForShortcuts(commonPath, apps, seenNames, seenTargets);
                 CoTaskMemFree(commonPath);
             }
 
             PWSTR userPath = nullptr;
-            if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Programs, 0, nullptr, &userPath)) && userPath) {
+            if (!g_stopIndexing.load(std::memory_order_relaxed) && SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Programs, 0, nullptr, &userPath)) && userPath) {
                 ScanDirectoryForShortcuts(userPath, apps, seenNames, seenTargets);
                 CoTaskMemFree(userPath);
             }
 
             PWSTR desktopPath = nullptr;
-            if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Desktop, 0, nullptr, &desktopPath)) && desktopPath) {
+            if (!g_stopIndexing.load(std::memory_order_relaxed) && SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Desktop, 0, nullptr, &desktopPath)) && desktopPath) {
                 ScanDirectoryForShortcuts(desktopPath, apps, seenNames, seenTargets);
                 CoTaskMemFree(desktopPath);
             }
 
             PWSTR pubDesktopPath = nullptr;
-            if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_PublicDesktop, 0, nullptr, &pubDesktopPath)) && pubDesktopPath) {
+            if (!g_stopIndexing.load(std::memory_order_relaxed) && SUCCEEDED(SHGetKnownFolderPath(FOLDERID_PublicDesktop, 0, nullptr, &pubDesktopPath)) && pubDesktopPath) {
                 ScanDirectoryForShortcuts(pubDesktopPath, apps, seenNames, seenTargets);
                 CoTaskMemFree(pubDesktopPath);
             }
 
-            ScanAppsFolder(apps, seenNames, seenTargets);
+            if (!g_stopIndexing.load(std::memory_order_relaxed)) {
+                ScanAppsFolder(apps, seenNames, seenTargets);
+            }
+            if (g_stopIndexing.load(std::memory_order_relaxed)) return;
 
             std::sort(apps.begin(), apps.end(), [](const AppItem& a, const AppItem& b) {
                 return _wcsicmp(a.name.c_str(), b.name.c_str()) < 0;
             });
 
             std::vector<AppItem> frequentFolders = ScanFrequentFolders();
+            if (g_stopIndexing.load(std::memory_order_relaxed)) return;
 
             auto initialSnapshot = std::make_shared<IndexSnapshot>();
             initialSnapshot->installedApps = apps;
@@ -876,7 +868,7 @@ public:
                 Config::g_indexSnapshot = initialSnapshot;
                 Config::g_isIndexingComplete = false;
             }
-            if (notifyWnd) {
+            if (notifyWnd && !g_stopIndexing.load(std::memory_order_relaxed)) {
                 PostMessageW(notifyWnd, WM_APP_INDEX_READY, 0, 0);
             }
 
@@ -884,6 +876,7 @@ public:
             fullSnapshot->installedApps = std::move(apps);
             fullSnapshot->frequentFolders = std::move(frequentFolders);
             ScanAllDrivesAndUserFiles(fullSnapshot->dirPool, fullSnapshot->userFiles);
+            if (g_stopIndexing.load(std::memory_order_relaxed)) return;
 
             {
                 std::lock_guard<std::mutex> lock(Config::g_indexMutex);
@@ -893,12 +886,10 @@ public:
 
             SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
 
-            if (notifyWnd) {
+            if (notifyWnd && !g_stopIndexing.load(std::memory_order_relaxed)) {
                 PostMessageW(notifyWnd, WM_APP_INDEX_READY, 0, 0);
             }
-
-            CoUninitialize();
-        }).detach();
+        });
     }
 
     static std::wstring ConvertKeyboardLayout(const std::wstring& input) {

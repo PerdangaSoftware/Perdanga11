@@ -4,6 +4,8 @@
 #include <ole2.h>
 #include <shellapi.h>
 #include <uiautomation.h>
+#include <atomic>
+#include <mutex>
 #include <string>
 #include "Config.hpp"
 
@@ -17,11 +19,11 @@ public:
     static inline HHOOK g_hMouseHook = nullptr;
     static inline HWINEVENTHOOK g_hWinEventHook = nullptr;
     static inline HWINEVENTHOOK g_hWinEventShowHook = nullptr;
+    static inline std::mutex g_searchItemMutex;
     static inline std::wstring g_lastSearchItemName = L"";
     static inline DWORD g_lastSearchItemTick = 0;
-    static inline IUIAutomation* g_pUIAutomation = nullptr;
     static inline HANDLE g_hStartWatcherThread = nullptr;
-    static inline bool g_startWatcherRunning = false;
+    static inline std::atomic<bool> g_startWatcherRunning{ false };
     static inline HWND g_hTargetWnd = nullptr;
     static inline RECT g_startButtonRect = { 0, 0, 0, 0 };
     static inline RECT g_searchButtonRect = { 0, 0, 0, 0 };
@@ -31,6 +33,7 @@ public:
     static inline DWORD g_taskbarAlignment = 1;
     static inline bool g_winKeyDown = false;
     static inline bool g_winCombinationPressed = false;
+    static inline BYTE g_activeWinVk = 0;
     static inline bool g_mouseClickIntercepted = false;
 
     static inline HKEY g_hKeyAdvanced = nullptr;
@@ -39,39 +42,6 @@ public:
     static inline HINSTANCE g_hInst = nullptr;
     static inline HANDLE g_hHookThread = nullptr;
     static inline DWORD g_hookThreadId = 0;
-
-    static bool IsForegroundFullScreen(POINT pt) {
-        HWND hFore = GetForegroundWindow();
-        if (!hFore || hFore == GetDesktopWindow()) return false;
-
-        wchar_t className[64] = { 0 };
-        if (GetClassNameW(hFore, className, 64)) {
-            if (wcscmp(className, L"Progman") == 0 || wcscmp(className, L"WorkerW") == 0) {
-                return false;
-            }
-        }
-
-        DWORD foreStyle = (DWORD)GetWindowLongW(hFore, GWL_STYLE);
-        if ((foreStyle & WS_CAPTION) != 0) return false;
-
-        HWND hTaskbar = FindWindowW(L"Shell_TrayWnd", nullptr);
-        if (hFore == hTaskbar) return false;
-
-        HMONITOR hMon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
-        MONITORINFO mi = { sizeof(MONITORINFO) };
-        if (GetMonitorInfoW(hMon, &mi)) {
-            RECT rcFore;
-            if (GetWindowRect(hFore, &rcFore)) {
-                if (rcFore.left <= mi.rcMonitor.left &&
-                    rcFore.top <= mi.rcMonitor.top &&
-                    rcFore.right >= mi.rcMonitor.right &&
-                    rcFore.bottom >= mi.rcMonitor.bottom) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
 
     static bool IsCursorDirectlyOnTaskbar(POINT pt) {
         HWND hUnder = WindowFromPoint(pt);
@@ -357,8 +327,11 @@ public:
 
             if (pKey->vkCode == VK_LWIN || pKey->vkCode == VK_RWIN) {
                 if (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) {
-                    g_winKeyDown = true;
-                    g_winCombinationPressed = false;
+                    if (!g_winKeyDown) {
+                        g_winKeyDown = true;
+                        g_winCombinationPressed = false;
+                        g_activeWinVk = (BYTE)pKey->vkCode;
+                    }
                     return 1;
                 } else if (wParam == WM_KEYUP || wParam == WM_SYSKEYUP) {
                     if (g_winKeyDown && !g_winCombinationPressed) {
@@ -366,16 +339,17 @@ public:
                         keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
                         PostMessageW(g_hTargetWnd, WM_APP_TOGGLE_MENU, 0, 0);
                     } else if (g_winCombinationPressed) {
-                        keybd_event((BYTE)pKey->vkCode, 0, KEYEVENTF_KEYUP, 0);
+                        keybd_event(g_activeWinVk ? g_activeWinVk : (BYTE)pKey->vkCode, 0, KEYEVENTF_KEYUP, 0);
                     }
                     g_winKeyDown = false;
                     g_winCombinationPressed = false;
+                    g_activeWinVk = 0;
                     return 1;
                 }
             } else if (g_winKeyDown) {
                 if (!g_winCombinationPressed) {
                     g_winCombinationPressed = true;
-                    keybd_event(VK_LWIN, 0, 0, 0);
+                    keybd_event(g_activeWinVk ? g_activeWinVk : VK_LWIN, 0, 0, 0);
                 }
             }
         }
@@ -384,6 +358,7 @@ public:
 
     static LRESULT CALLBACK LowLevelMouseProc(int nCode, WPARAM wParam, LPARAM lParam);
 
+    static void HandleShellWindow(HWND hwnd);
     static void CALLBACK WinEventProc(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG, LONG, DWORD, DWORD);
     static void CALLBACK NativeStartWatchdogTimer(HWND hwnd, UINT uMsg, UINT_PTR idEvent, DWORD dwTime);
     static BOOL CALLBACK NativeStartWatchdogEnumProc(HWND hwnd, LPARAM lParam);
@@ -549,20 +524,22 @@ public:
             SetThreadDesktop(hDefaultDesk);
             CloseDesktop(hDefaultDesk);
         }
-        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-        CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_IUIAutomation, (void**)&g_pUIAutomation);
+        ScopedComInit com;
 
         g_hKeyboardHook = SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelKeyboardProc, g_hInst, 0);
         g_hMouseHook = SetWindowsHookExW(WH_MOUSE_LL, LowLevelMouseProc, g_hInst, 0);
 
         HANDLE hWaitEvents[1] = { g_hRegChangeEvent };
-        DWORD dwCount = g_hRegChangeEvent ? 1 : 0;
+        DWORD dwCount = (g_hKeyAdvanced && g_hRegChangeEvent) ? 1 : 0;
+        if (dwCount == 1) {
+            RegNotifyChangeKeyValue(g_hKeyAdvanced, FALSE, REG_NOTIFY_CHANGE_LAST_SET, g_hRegChangeEvent, TRUE);
+        }
         bool bRunning = true;
 
         while (bRunning) {
             DWORD dwWait = MsgWaitForMultipleObjectsEx(dwCount, hWaitEvents, INFINITE, QS_ALLINPUT, MWMO_ALERTABLE);
 
-            if (dwWait == WAIT_OBJECT_0) {
+            if (dwCount > 0 && dwWait == WAIT_OBJECT_0) {
                 UpdateStartButtonRect(true);
                 if (g_hKeyAdvanced && g_hRegChangeEvent) {
                     RegNotifyChangeKeyValue(g_hKeyAdvanced, FALSE, REG_NOTIFY_CHANGE_LAST_SET, g_hRegChangeEvent, TRUE);
@@ -582,29 +559,20 @@ public:
 
         if (g_hKeyboardHook) { UnhookWindowsHookEx(g_hKeyboardHook); g_hKeyboardHook = nullptr; }
         if (g_hMouseHook) { UnhookWindowsHookEx(g_hMouseHook); g_hMouseHook = nullptr; }
-        if (g_pUIAutomation) {
-            g_pUIAutomation->Release();
-            g_pUIAutomation = nullptr;
-        }
-
-        CoUninitialize();
         return 0;
     }
 
     static void Install(HWND targetWnd, HINSTANCE hInst) {
-        g_startWatcherRunning = true;
-        g_hStartWatcherThread = CreateThread(nullptr, 0, StartMenuWatcherThreadProc, nullptr, 0, nullptr);
         g_hTargetWnd = targetWnd;
         g_hInst = hInst;
+        g_startWatcherRunning.store(true, std::memory_order_release);
+        g_hStartWatcherThread = CreateThread(nullptr, 0, StartMenuWatcherThreadProc, nullptr, 0, nullptr);
 
         RegOpenKeyExW(HKEY_CURRENT_USER,
             L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
             0, KEY_READ | KEY_NOTIFY, &g_hKeyAdvanced);
 
         g_hRegChangeEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        if (g_hKeyAdvanced && g_hRegChangeEvent) {
-            RegNotifyChangeKeyValue(g_hKeyAdvanced, FALSE, REG_NOTIFY_CHANGE_LAST_SET, g_hRegChangeEvent, TRUE);
-        }
 
         UpdateStartButtonRect(true);
 
@@ -622,7 +590,7 @@ public:
     }
 
     static void Uninstall() {
-        g_startWatcherRunning = false;
+        g_startWatcherRunning.store(false, std::memory_order_release);
         if (g_hStartWatcherThread) {
             WaitForSingleObject(g_hStartWatcherThread, 1500);
             CloseHandle(g_hStartWatcherThread);

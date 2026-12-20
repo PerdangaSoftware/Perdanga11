@@ -135,7 +135,7 @@ public:
         g.FillRectangle(&bgBrush, 0, 0, rc.right, rc.bottom);
     }
 
-    static void DrawSearchBar(Gdiplus::Graphics& g, const RECT& rc, bool hasSearchText, bool editHasFocus) {
+    static void DrawSearchBar(Gdiplus::Graphics& g, const RECT& rc, bool editHasFocus) {
         float padX = 52.0f;
         float padY = 20.0f;
         float h = 34.0f;
@@ -290,8 +290,7 @@ public:
                               const std::vector<Config::FooterButton>& buttons,
                               const std::vector<RECT>& buttonRects,
                               int hoverIndex,
-                              bool isSearchMode = false, int searchResultCount = 0,
-                              const std::wstring& hoveredItemPath = L"") {
+                              bool isSearchMode = false, int searchResultCount = 0) {
         float footerY = (float)rc.bottom - 52.0f;
 
         if (!isSearchMode) {
@@ -693,48 +692,10 @@ public:
         RestoreDC(memDC, savedDC);
     }
 
-    static void DrawSearchItemTooltip(Gdiplus::Graphics& g,
-                                      const std::wstring& name,
-                                      const std::wstring& fullPath,
-                                      const std::wstring& sizeStr,
-                                      const std::wstring& dateStr,
-                                      bool isDir,
-                                      int rowTop, int rowHeight, int menuWidth) {
-        if (fullPath.empty()) return;
-
-        Gdiplus::StringFormat singleLineFmt;
-        singleLineFmt.SetAlignment(Gdiplus::StringAlignmentNear);
-        singleLineFmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-        singleLineFmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
-
-        Gdiplus::StringFormat pathFmt;
-        pathFmt.SetAlignment(Gdiplus::StringAlignmentNear);
-        pathFmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-        pathFmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
-        pathFmt.SetTrimming(Gdiplus::StringTrimmingEllipsisPath);
-
-        Gdiplus::RectF layoutRect(0.0f, 0.0f, 620.0f, 30.0f);
-        Gdiplus::RectF pathBox;
-        g.MeasureString(fullPath.c_str(), -1, g_pTooltipFont, layoutRect, &singleLineFmt, &pathBox);
-
-        Gdiplus::RectF nameBox;
-        g.MeasureString(name.c_str(), -1, g_pTooltipBoldFont, layoutRect, &singleLineFmt, &nameBox);
-
-        bool hasMeta = (!sizeStr.empty() || !dateStr.empty());
-        float contentW = (std::max)(nameBox.Width + 48.0f, pathBox.Width + 48.0f);
-        float tipW = (std::min)(660.0f, (std::max)(300.0f, contentW));
-        float tipH = hasMeta ? 72.0f : 54.0f;
-
-        float tipX = 40.0f;
-        if (tipW < 640.0f) {
-            tipX = (std::max)(32.0f, (std::min)((float)menuWidth - tipW - 32.0f, 40.0f));
-        }
-
-        float tipY = (float)rowTop + (float)rowHeight + 6.0f;
-        if (rowTop >= 360) {
-            tipY = (float)rowTop - tipH - 6.0f;
-        }
-
+    static void DrawTooltipCard(Gdiplus::Graphics& g,
+                                float tipX, float tipY, float tipW, float tipH,
+                                const std::wstring& name, const std::wstring& displayPath,
+                                const std::wstring& meta, bool isDir) {
         Gdiplus::RectF tipRect(tipX, tipY, tipW, tipH);
 
         for (int s = 4; s >= 1; --s) {
@@ -756,6 +717,17 @@ public:
         g.FillPath(&bgBrush, &tipPath);
         g.DrawPath(&borderPen, &tipPath);
 
+        Gdiplus::StringFormat singleLineFmt;
+        singleLineFmt.SetAlignment(Gdiplus::StringAlignmentNear);
+        singleLineFmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+        singleLineFmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+
+        Gdiplus::StringFormat pathFmt;
+        pathFmt.SetAlignment(Gdiplus::StringAlignmentNear);
+        pathFmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+        pathFmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+        pathFmt.SetTrimming(Gdiplus::StringTrimmingEllipsisPath);
+
         Gdiplus::RectF iconBox(tipX + 10.0f, tipY + 8.0f, 18.0f, 18.0f);
         Gdiplus::StringFormat iconFmt;
         iconFmt.SetAlignment(Gdiplus::StringAlignmentCenter);
@@ -769,18 +741,56 @@ public:
 
         Gdiplus::RectF pBox(tipX + 32.0f, tipY + 28.0f, tipW - 44.0f, 18.0f);
         Gdiplus::SolidBrush pathBrush(GetTextSecondaryColor());
-        g.DrawString(fullPath.c_str(), -1, g_pTooltipFont, pBox, &pathFmt, &pathBrush);
+        g.DrawString(displayPath.c_str(), -1, g_pTooltipFont, pBox, &pathFmt, &pathBrush);
 
-        if (hasMeta) {
-            std::wstring meta;
-            if (!sizeStr.empty()) meta += sizeStr;
-            if (!sizeStr.empty() && !dateStr.empty()) meta += L"   \x2022   ";
-            if (!dateStr.empty()) meta += dateStr;
-
-            Gdiplus::RectF metaRect(tipX + 32.0f, tipY + 48.0f, tipW - 44.0f, 18.0f);
+        if (!meta.empty()) {
+            Gdiplus::RectF mBox(tipX + 32.0f, tipY + 48.0f, tipW - 44.0f, 18.0f);
             Gdiplus::SolidBrush metaBrush(GetTextSecondaryColor());
-            g.DrawString(meta.c_str(), -1, g_pHintFont, metaRect, &singleLineFmt, &metaBrush);
+            g.DrawString(meta.c_str(), -1, g_pHintFont, mBox, &singleLineFmt, &metaBrush);
         }
+    }
+
+    static void DrawSearchItemTooltip(Gdiplus::Graphics& g,
+                                      const std::wstring& name,
+                                      const std::wstring& fullPath,
+                                      const std::wstring& sizeStr,
+                                      const std::wstring& dateStr,
+                                      bool isDir,
+                                      int rowTop, int rowHeight, int menuWidth) {
+        if (fullPath.empty()) return;
+
+        Gdiplus::StringFormat singleLineFmt;
+        singleLineFmt.SetAlignment(Gdiplus::StringAlignmentNear);
+        singleLineFmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+        singleLineFmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+
+        Gdiplus::RectF layoutRect(0.0f, 0.0f, 620.0f, 30.0f);
+        Gdiplus::RectF pathBox;
+        g.MeasureString(fullPath.c_str(), -1, g_pTooltipFont, layoutRect, &singleLineFmt, &pathBox);
+
+        Gdiplus::RectF nameBox;
+        g.MeasureString(name.c_str(), -1, g_pTooltipBoldFont, layoutRect, &singleLineFmt, &nameBox);
+
+        std::wstring meta;
+        if (!sizeStr.empty()) meta += sizeStr;
+        if (!sizeStr.empty() && !dateStr.empty()) meta += L"   \x2022   ";
+        if (!dateStr.empty()) meta += dateStr;
+
+        float contentW = (std::max)(nameBox.Width + 48.0f, pathBox.Width + 48.0f);
+        float tipW = (std::min)(660.0f, (std::max)(300.0f, contentW));
+        float tipH = !meta.empty() ? 72.0f : 54.0f;
+
+        float tipX = 40.0f;
+        if (tipW < 640.0f) {
+            tipX = (std::max)(32.0f, (std::min)((float)menuWidth - tipW - 32.0f, 40.0f));
+        }
+
+        float tipY = (float)rowTop + (float)rowHeight + 6.0f;
+        if (rowTop >= 360) {
+            tipY = (float)rowTop - tipH - 6.0f;
+        }
+
+        DrawTooltipCard(g, tipX, tipY, tipW, tipH, name, fullPath, meta, isDir);
     }
 
     static void DrawScrollBar(Gdiplus::Graphics& g, const RECT& rc, int gridStartY, int viewportHeight, int scrollY, int maxScrollY, bool isHovered = false, bool isDragging = false) {
@@ -835,16 +845,6 @@ public:
         g.DrawString(item.name.c_str(), -1, g_pTileFont, dragLabelRect, &tileFormat, &textBrush);
     }
 
-    static std::wstring ResolveItemContainingDirectory(const AppItem& item) {
-        if (item.isDirectory) return item.target;
-        std::wstring path = AppIndexer::ResolveItemRealTargetPath(item);
-        size_t slash = path.find_last_of(L"\\/");
-        if (slash != std::wstring::npos) {
-            return path.substr(0, slash);
-        }
-        return path;
-    }
-
     static void DrawItemPathTooltip(Gdiplus::Graphics& g, const AppItem& item, int tileX, int tileY, int cellWidth, int cellHeight, int menuWidth, int menuHeight = 0) {
         std::wstring realPath = AppIndexer::ResolveItemRealTargetPath(item);
         if (realPath.empty()) {
@@ -874,34 +874,15 @@ public:
                     ULARGE_INTEGER ul;
                     ul.LowPart = fad.nFileSizeLow;
                     ul.HighPart = fad.nFileSizeHigh;
-                    uint64_t bytes = ul.QuadPart;
-
                     wchar_t szBuf[32];
-                    if (bytes < 1024) {
-                        swprintf_s(szBuf, Config::IsRussian() ? L"%llu \x0411" : L"%llu B", bytes);
-                    } else if (bytes < 1024 * 1024) {
-                        uint64_t kb = (bytes + 1023) / 1024;
-                        swprintf_s(szBuf, Config::IsRussian() ? L"%llu \x041A\x0411" : L"%llu KB", kb);
-                    } else if (bytes < 1024ULL * 1024 * 1024) {
-                        double mb = (double)bytes / (1024.0 * 1024.0);
-                        swprintf_s(szBuf, Config::IsRussian() ? L"%.1f \x041C\x0411" : L"%.1f MB", mb);
-                    } else {
-                        double gb = (double)bytes / (1024.0 * 1024.0 * 1024.0);
-                        swprintf_s(szBuf, Config::IsRussian() ? L"%.2f \x0413\x0411" : L"%.2f GB", gb);
-                    }
+                    Config::FormatFileSize(ul.QuadPart, szBuf, 32);
                     sizeStr = szBuf;
                 }
 
                 if (dateStr.empty()) {
-                    FILETIME localFt;
-                    if (FileTimeToLocalFileTime(&fad.ftLastWriteTime, &localFt)) {
-                        SYSTEMTIME st;
-                        if (FileTimeToSystemTime(&localFt, &st)) {
-                            wchar_t dtBuf[32];
-                            swprintf_s(dtBuf, L"%02d.%02d.%04d %02d:%02d", st.wDay, st.wMonth, st.wYear, st.wHour, st.wMinute);
-                            dateStr = dtBuf;
-                        }
-                    }
+                    wchar_t dtBuf[32];
+                    Config::FormatFileTime(fad.ftLastWriteTime, dtBuf, 32, true);
+                    dateStr = dtBuf;
                 }
             }
         }
@@ -916,12 +897,6 @@ public:
         singleLineFmt.SetAlignment(Gdiplus::StringAlignmentNear);
         singleLineFmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
         singleLineFmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
-
-        Gdiplus::StringFormat pathFmt;
-        pathFmt.SetAlignment(Gdiplus::StringAlignmentNear);
-        pathFmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-        pathFmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
-        pathFmt.SetTrimming(Gdiplus::StringTrimmingEllipsisPath);
 
         Gdiplus::RectF layoutRect(0.0f, 0.0f, 620.0f, 30.0f);
         Gdiplus::RectF nameBox;
@@ -955,46 +930,6 @@ public:
             }
         }
 
-        Gdiplus::RectF tipRect(tipX, tipY, tipW, tipH);
-
-        for (int s = 4; s >= 1; --s) {
-            Gdiplus::GraphicsPath sPath;
-            Gdiplus::RectF sRect = tipRect;
-            sRect.Offset(0.0f, (float)s * 1.5f);
-            sRect.Inflate((float)s * 1.0f, (float)s * 1.0f);
-            AddRoundedRectToPath(sPath, sRect, 8.0f + (float)s);
-            Gdiplus::SolidBrush sBrush(Config::IsDarkMode() ? Gdiplus::Color(28, 0, 0, 0) : Gdiplus::Color(14, 0, 0, 0));
-            g.FillPath(&sBrush, &sPath);
-        }
-
-        Gdiplus::GraphicsPath tipPath;
-        AddRoundedRectToPath(tipPath, tipRect, 8.0f);
-        Gdiplus::Color cardBg = Config::IsDarkMode() ? Gdiplus::Color(255, 34, 34, 36) : Gdiplus::Color(255, 255, 255, 255);
-        Gdiplus::Color borderCol = Config::IsDarkMode() ? Gdiplus::Color(200, 72, 72, 76) : Gdiplus::Color(200, 210, 210, 216);
-        Gdiplus::SolidBrush bgBrush(cardBg);
-        Gdiplus::Pen borderPen(borderCol, 1.0f);
-        g.FillPath(&bgBrush, &tipPath);
-        g.DrawPath(&borderPen, &tipPath);
-
-        Gdiplus::RectF iconBox(tipX + 10.0f, tipY + 8.0f, 18.0f, 18.0f);
-        Gdiplus::StringFormat iconFmt;
-        iconFmt.SetAlignment(Gdiplus::StringAlignmentCenter);
-        iconFmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-        Gdiplus::SolidBrush iconBrush(GetTextSecondaryColor());
-        g.DrawString(isDir ? L"\xED25" : L"\xE7C3", -1, g_pTooltipGlyphFont, iconBox, &iconFmt, &iconBrush);
-
-        Gdiplus::RectF nBox(tipX + 32.0f, tipY + 7.0f, tipW - 44.0f, 20.0f);
-        Gdiplus::SolidBrush nameBrush(GetTextPrimaryColor());
-        g.DrawString(item.name.c_str(), -1, g_pTooltipBoldFont, nBox, &singleLineFmt, &nameBrush);
-
-        Gdiplus::RectF pBox(tipX + 32.0f, tipY + 28.0f, tipW - 44.0f, 18.0f);
-        Gdiplus::SolidBrush pathBrush(GetTextSecondaryColor());
-        g.DrawString(displayTarget.c_str(), -1, g_pTooltipFont, pBox, &pathFmt, &pathBrush);
-
-        if (hasMeta) {
-            Gdiplus::RectF mBox(tipX + 32.0f, tipY + 48.0f, tipW - 44.0f, 18.0f);
-            Gdiplus::SolidBrush metaBrush(GetTextSecondaryColor());
-            g.DrawString(meta.c_str(), -1, g_pHintFont, mBox, &singleLineFmt, &metaBrush);
-        }
+        DrawTooltipCard(g, tipX, tipY, tipW, tipH, item.name, displayTarget, meta, isDir);
     }
 };

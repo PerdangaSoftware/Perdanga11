@@ -104,7 +104,7 @@ LRESULT CALLBACK SubclassedTrayProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM 
                 Config::SetLanguage(AppLanguage::Russian);
                 MenuWindow::ReloadPinnedData();
             } else if (clicked == ID_TRAY_EXIT) {
-                PostQuitMessage(0);
+                DestroyWindow(hwnd);
             }
         } else if (lParam == WM_LBUTTONUP) {
             MenuWindow::Toggle(!MenuWindow::g_isVisible);
@@ -141,8 +141,6 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
         while (targetPath.length() > 3 && (targetPath.back() == L'\\' || targetPath.back() == L'/')) {
             targetPath.pop_back();
         }
-
-        DeleteFileW((targetPath + L":Zone.Identifier").c_str());
 
         size_t lastSlash = targetPath.find_last_of(L"\\/");
         std::wstring name = (lastSlash != std::wstring::npos) ? targetPath.substr(lastSlash + 1) : targetPath;
@@ -181,15 +179,17 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
         return 0;
     }
 
+    FastChar::EnsureInit();
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
     Gdiplus::GdiplusStartupInput gdiplusStartupInput;
     ULONG_PTR gdiplusToken = 0;
     Gdiplus::GdiplusStartup(&gdiplusToken, &gdiplusStartupInput, nullptr);
 
-    std::thread([]() {
+    std::thread regThread([]() {
+        ScopedComInit com;
         Config::RegisterShellContextMenu();
-    }).detach();
+    });
 
     HWND hMainWnd = MenuWindow::Create(hInstance);
     AllowCrossIntegrityMessages(hMainWnd);
@@ -214,12 +214,18 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
     SetWindowLongPtrW(hMainWnd, GWLP_USERDATA, prevProc);
 
     MSG msg;
-    while (GetMessageW(&msg, nullptr, 0, 0)) {
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
 
     Hooks::Uninstall();
+    if (regThread.joinable()) {
+        regThread.join();
+    }
+    MenuInteraction::StopLaunchWorker();
+    MenuState::StopSearchWorker();
+    Config::StopAsyncIndexing();
     Shell_NotifyIconW(NIM_DELETE, &g_nid);
     IconCache::Clear();
 
