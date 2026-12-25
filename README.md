@@ -24,45 +24,6 @@
 The `PSS` button in the bottom-right footer runs [Perdanga Software Solutions](https://gitlab.com/perdanga/perdanga-software-solutions) — an all-in-one PowerShell toolkit for Windows software deployment and configuration.
 
 
-## 📂 Project Structure
-
-```text
-Perdanga11/
-├── assets/                  # Graphical assets
-│   ├── ico/
-│   │   └── perdanga11.ico   # Application icon
-│   ├── logo/
-│   │   └── perdanga11.png   # Fluent brand logo
-│   ├── Perdanga11menu.png   # Start menu preview
-│   └── Perdanga11search.png # Instant search preview
-│
-├── src/                     # Core Application Source Code
-│   ├── AppIndexer.hpp       # Asynchronous file indexer, icon cache & search scorer
-│   ├── Config.hpp           # State management, INI serializer & localization
-│   ├── Hooks.hpp            # Keyboard/mouse low-level hooks & UI Automation
-│   ├── MenuInteraction.hpp  # Context menus, modal dialogs & system power actions
-│   ├── MenuRenderer.hpp     # GDI+ double-buffered visual rendering pipeline
-│   ├── MenuState.hpp        # Window state, debounced search worker & animation
-│   ├── MenuWindow.hpp       # Main Win32 window message loop & event handler
-│   ├── main.cpp             # Entry point, single-instance mutex & tray icon
-│   ├── resource.h           # Resource ID definitions
-│   └── resource.rc          # Windows resource compiler definition
-│
-├── installer/               # Distribution & Installer
-│   ├── installer.cpp        # Lightweight standalone C++ setup utility
-│   ├── installer.rc         # Embedded payload resources
-│   └── setup.iss            # Inno Setup compilation script with custom theme
-│
-├── bin/                     # Output Directory for Binaries
-│   ├── Perdanga11.exe       # Compiled executable
-│   └── config.ini           # User layout and tab configuration
-│
-├── build/                   # Temporary build artifacts (.obj, .res)
-├── dist/                    # Packaged installers (Perdanga11_Setup.exe)
-└── build.bat                # Automated one-click compilation & packaging script
-```
-
-
 ## Build
 
 ### Prerequisites
